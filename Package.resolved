@@ -1,0 +1,23 @@
+{
+  "originHash" : "7a1136d440725077b670e8aaab4684d47e79e97e4e84149c93ab4f6b2a392d7d",
+  "pins" : [
+    {
+      "identity" : "swift-readability",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/neolee/swift-readability.git",
+      "state" : {
+        "revision" : "53be6c0d9c3723a7f9acb17324d435740347a872"
+      }
+    },
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup.git",
+      "state" : {
+        "revision" : "8d6ad267714cac3ae747cefdd21f7a6665006e1f",
+        "version" : "2.13.7"
+      }
+    }
+  ],
+  "version" : 3
+}
