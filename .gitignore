@@ -20,3 +20,9 @@ docs/qa/
 Resources/IconOptions/
 *.log
 __pycache__/
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/qa/
+graphify-out/

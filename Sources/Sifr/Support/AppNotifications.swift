@@ -1,7 +1,9 @@
 import Foundation
+import SwiftUI
 
 extension Notification.Name {
     static let sifrFindArticle = Notification.Name("sifr.findArticle")
+    static let sifrSearchLibrary = Notification.Name("sifr.searchLibrary")
     static let sifrAddArticle = Notification.Name("sifr.addArticle")
     static let sifrImport = Notification.Name("sifr.import")
     static let sifrToggleInspector = Notification.Name("sifr.toggleInspector")
@@ -13,4 +15,15 @@ extension Notification.Name {
     static let sifrSelectNext = Notification.Name("sifr.selectNext")
     static let sifrSelectPrevious = Notification.Name("sifr.selectPrevious")
     static let sifrIncomingSave = Notification.Name("sifr.incomingSave")
+}
+
+struct SelectedArticleKey: FocusedValueKey {
+    typealias Value = Article.ID
+}
+
+extension FocusedValues {
+    var selectedArticleID: Article.ID? {
+        get { self[SelectedArticleKey.self] }
+        set { self[SelectedArticleKey.self] = newValue }
+    }
 }

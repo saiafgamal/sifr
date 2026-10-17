@@ -7,6 +7,7 @@ struct PDFReaderView: NSViewRepresentable {
     let initialProgress: Double
     let findQuery: String
     let findRequestID: Int
+    let findBackwards: Bool
     let onProgress: (Double) -> Void
     let onFindResult: (Bool) -> Void
 
@@ -48,6 +49,9 @@ struct PDFReaderView: NSViewRepresentable {
     final class Coordinator: NSObject {
         var parent: PDFReaderView
         private var handledFindRequestID = 0
+        private var matches: [PDFSelection] = []
+        private var matchQuery = ""
+        private var matchIndex = 0
 
         init(parent: PDFReaderView) { self.parent = parent }
 
@@ -62,10 +66,18 @@ struct PDFReaderView: NSViewRepresentable {
             guard parent.findRequestID != handledFindRequestID, !parent.findQuery.isEmpty,
                   let document = pdfView.document else { return }
             handledFindRequestID = parent.findRequestID
-            let matches = document.findString(parent.findQuery, withOptions: [.caseInsensitive])
-            if let first = matches.first {
-                pdfView.setCurrentSelection(first, animate: true)
-                pdfView.go(to: first)
+            if parent.findQuery != matchQuery {
+                matchQuery = parent.findQuery
+                matches = document.findString(parent.findQuery, withOptions: [.caseInsensitive])
+                matchIndex = parent.findBackwards ? max(matches.count - 1, 0) : 0
+            } else if !matches.isEmpty {
+                let step = parent.findBackwards ? -1 : 1
+                matchIndex = (matchIndex + step + matches.count) % matches.count
+            }
+            if !matches.isEmpty {
+                let selection = matches[matchIndex]
+                pdfView.setCurrentSelection(selection, animate: true)
+                pdfView.go(to: selection)
             }
             parent.onFindResult(!matches.isEmpty)
         }

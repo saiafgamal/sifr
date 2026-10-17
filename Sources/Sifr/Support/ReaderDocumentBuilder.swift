@@ -90,7 +90,7 @@ enum ReaderDocumentBuilder {
             section:empty, p:empty { display: none; }
             h1, h2, h3, h4, h5, h6 {
               color: var(--reader-fg);
-              font-family: \(fontStack);
+              font-family: inherit;
               text-align: start;
               text-wrap: balance;
               break-after: avoid;
@@ -141,11 +141,14 @@ enum ReaderDocumentBuilder {
               overflow-x: auto;
               font: .82em/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
             }
-            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; }
+            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; unicode-bidi: isolate; direction: ltr; }
             p code, li code { background: var(--reader-surface); border-radius: 4px; padding: .08em .28em; }
             table { width: 100%; border-collapse: collapse; margin: 1.5em 0; font-size: .88em; }
             th, td { border-block-end: 1px solid var(--reader-border); padding: .65em; text-align: start; vertical-align: top; }
             th { font-weight: 700; background: var(--reader-surface); }
+            #sifr-article [dir="ltr"] { text-align: left; }
+            #sifr-article [dir="rtl"] { text-align: right; }
+            #sifr-article figcaption[dir] { text-align: center; }
             .sifr-kicker { color: var(--reader-subtle); font-size: .78em; letter-spacing: .06em; text-transform: uppercase; }
             ::selection { background: color-mix(in srgb, var(--reader-fg) 22%, transparent); }
             ::highlight(sifr-saved) {
@@ -221,6 +224,17 @@ enum ReaderDocumentBuilder {
               window.addEventListener('resize', updateScrollbar);
               new ResizeObserver(updateScrollbar).observe(document.body);
               updateScrollbar();
+              const docRTL = document.documentElement.dir === 'rtl';
+              const rtlLetters = /[\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFF]/g;
+              const letters = /\\p{L}/gu;
+              for (const block of document.querySelectorAll('#sifr-article :is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, figcaption)')) {
+                if (block.hasAttribute('dir') || block.closest('pre')) continue;
+                const text = block.textContent;
+                const letterCount = (text.match(letters) || []).length;
+                if (!letterCount) continue;
+                const rtl = (text.match(rtlLetters) || []).length / letterCount > 0.25;
+                if (rtl !== docRTL) block.dir = rtl ? 'rtl' : 'ltr';
+              }
               let savedHighlights = \(highlightsJSON);
               const removeEmptyMediaContainer = element => {
                 let parent = element.parentElement;
@@ -252,13 +266,16 @@ enum ReaderDocumentBuilder {
                   fullText += node.data;
                 }
                 const ranges = [];
+                const escapeRegExp = s => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
                 for (const phrase of savedHighlights) {
-                  if (!phrase) continue;
-                  let searchFrom = 0;
-                  while (searchFrom < fullText.length) {
-                    const start = fullText.indexOf(phrase, searchFrom);
-                    if (start < 0) break;
-                    const end = start + phrase.length;
+                  const words = (phrase || '').trim().split(/\\s+/).filter(Boolean);
+                  if (!words.length) continue;
+                  const pattern = new RegExp(words.map(escapeRegExp).join('\\\\s*'), 'g');
+                  let match;
+                  while ((match = pattern.exec(fullText))) {
+                    if (!match[0].length) { pattern.lastIndex++; continue; }
+                    const start = match.index;
+                    const end = start + match[0].length;
                     const startEntry = nodes.find(entry => start >= entry.start && start < entry.end);
                     const endEntry = [...nodes].reverse().find(entry => end > entry.start && end <= entry.end);
                     if (startEntry && endEntry) {
@@ -267,7 +284,6 @@ enum ReaderDocumentBuilder {
                       range.setEnd(endEntry.node, end - endEntry.start);
                       ranges.push(range);
                     }
-                    searchFrom = end;
                   }
                 }
                 CSS.highlights.set('sifr-saved', new Highlight(...ranges));
@@ -277,9 +293,22 @@ enum ReaderDocumentBuilder {
                 paintSavedHighlights();
                 window.getSelection()?.removeAllRanges();
               };
+              window.sifrSetAppearance = a => {
+                const root = document.documentElement.style, body = document.body.style;
+                root.colorScheme = a.colorScheme;
+                root.setProperty('--reader-fg', a.fg);
+                root.setProperty('--reader-bg', a.bg);
+                root.setProperty('--reader-subtle', a.subtle);
+                root.setProperty('--reader-border', a.border);
+                root.setProperty('--reader-surface', a.surface);
+                body.fontFamily = a.font;
+                body.fontSize = a.size;
+                body.lineHeight = a.leading;
+              };
               const postProgress = () => {
-                const max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
-                window.webkit.messageHandlers.sifrProgress.postMessage(Math.min(Math.max(window.scrollY / max, 0), 1));
+                const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+                if (scrollable <= 0) return;
+                window.webkit.messageHandlers.sifrProgress.postMessage(Math.min(Math.max(window.scrollY / scrollable, 0), 1));
               };
               window.addEventListener('scroll', () => {
                 if (restoringPosition) return;
@@ -292,6 +321,7 @@ enum ReaderDocumentBuilder {
                 }, 650);
               }, { passive: true });
               document.addEventListener('selectionchange', () => {
+                if (window.sifrFinding) { window.webkit.messageHandlers.sifrSelection.postMessage(''); return; }
                 window.webkit.messageHandlers.sifrSelection.postMessage(window.getSelection().toString());
               });
               window.addEventListener('load', async () => {
@@ -314,6 +344,24 @@ enum ReaderDocumentBuilder {
         </body>
         </html>
         """
+    }
+
+    static func appearanceJSON(theme: ReaderTheme, typeface: ReaderTypeface, fontSize: Double, lineSpacing: Double) -> String {
+        let values: [String: String] = [
+            "colorScheme": theme.cssColorScheme,
+            "fg": cssColor(NSColor(theme.foreground)),
+            "bg": cssColor(NSColor(theme.background)),
+            "subtle": cssColor(NSColor(theme.secondaryForeground)),
+            "border": cssColor(NSColor(theme.controlBorder)),
+            "surface": cssColor(NSColor(theme.controlSurface)),
+            "font": typeface.cssFontStack,
+            "size": "\(fontSize)px",
+            "leading": "\(1.45 + min(max(lineSpacing, 2), 16) / 28)"
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(values), let json = String(data: data, encoding: .utf8) else { return "{}" }
+        return json.replacingOccurrences(of: "</", with: "<\\/")
     }
 
     private static func cssColor(_ color: NSColor) -> String {

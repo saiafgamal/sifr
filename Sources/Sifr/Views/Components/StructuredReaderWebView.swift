@@ -62,22 +62,23 @@ struct StructuredReaderWebView: NSViewRepresentable {
         var parent: StructuredReaderWebView
         private var loadedSignature: Int?
         private var paintedHighlights: [String] = []
+        private var appliedAppearance: String?
         private var handledFindRequestID = 0
 
         init(parent: StructuredReaderWebView) { self.parent = parent }
 
         func loadIfNeeded(_ webView: WKWebView) {
             let signature = [
-                String(parent.bodyHTML.hashValue), parent.theme.rawValue, parent.typeface.rawValue,
-                String(parent.fontSize), String(parent.lineSpacing), parent.direction.rawValue,
-                parent.baseURL.absoluteString
+                String(parent.bodyHTML.hashValue), parent.direction.rawValue, parent.baseURL.absoluteString
             ].joined(separator: "|").hashValue
             guard signature != loadedSignature else {
+                updateAppearance(webView)
                 updateHighlights(webView)
                 return
             }
             loadedSignature = signature
             paintedHighlights = parent.highlightTexts
+            appliedAppearance = currentAppearanceJSON
             let document = ReaderDocumentBuilder.build(
                 bodyHTML: parent.bodyHTML,
                 baseURL: parent.baseURL,
@@ -92,6 +93,19 @@ struct StructuredReaderWebView: NSViewRepresentable {
             webView.loadHTMLString(document, baseURL: parent.baseURL)
         }
 
+        private var currentAppearanceJSON: String {
+            ReaderDocumentBuilder.appearanceJSON(
+                theme: parent.theme, typeface: parent.typeface, fontSize: parent.fontSize, lineSpacing: parent.lineSpacing
+            )
+        }
+
+        private func updateAppearance(_ webView: WKWebView) {
+            let json = currentAppearanceJSON
+            guard !webView.isLoading, json != appliedAppearance else { return }
+            appliedAppearance = json
+            webView.evaluateJavaScript("window.sifrSetAppearance(\(json))", completionHandler: nil)
+        }
+
         private func updateHighlights(_ webView: WKWebView) {
             guard !webView.isLoading, parent.highlightTexts != paintedHighlights,
                   let data = try? JSONEncoder().encode(parent.highlightTexts),
@@ -101,6 +115,7 @@ struct StructuredReaderWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+            updateAppearance(webView)
             updateHighlights(webView)
         }
 
@@ -108,7 +123,7 @@ struct StructuredReaderWebView: NSViewRepresentable {
             guard parent.findRequestID != handledFindRequestID, !parent.findQuery.isEmpty else { return }
             handledFindRequestID = parent.findRequestID
             let query = ReaderDocumentBuilder.javascriptString(parent.findQuery)
-            let script = "window.find(\(query), false, \(parent.findBackwards), true, false, true, false)"
+            let script = "(() => { window.sifrFinding = true; const found = window.find(\(query), false, \(parent.findBackwards), true, false, true, false); setTimeout(() => { window.sifrFinding = false; }, 0); return found; })()"
             webView.evaluateJavaScript(script) { [weak self] result, _ in
                 let found = (result as? Bool) ?? (result as? NSNumber)?.boolValue ?? false
                 Task { @MainActor in self?.parent.onFindResult(found) }
@@ -130,11 +145,21 @@ struct StructuredReaderWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+                if isSameDocument(url) { decisionHandler(.allow); return }
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
             } else {
                 decisionHandler(.allow)
             }
+        }
+
+        private func isSameDocument(_ url: URL) -> Bool {
+            guard url.fragment != nil,
+                  var target = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  var base = URLComponents(url: parent.baseURL, resolvingAgainstBaseURL: false) else { return false }
+            target.fragment = nil
+            base.fragment = nil
+            return target.url == base.url
         }
     }
 }

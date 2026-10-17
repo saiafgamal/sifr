@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         NSApp.activate(ignoringOtherApps: true)
@@ -48,7 +49,10 @@ struct SifrApp: App {
                 .frame(minWidth: 980, minHeight: 650)
         }
         .defaultSize(width: 1380, height: 860)
-        .commands { SifrCommands() }
+        .commands {
+            SifrCommands()
+            SidebarCommands()
+        }
 
         Settings {
             SettingsView()
@@ -57,6 +61,8 @@ struct SifrApp: App {
 }
 
 struct SifrCommands: Commands {
+    @FocusedValue(\.selectedArticleID) private var selectedArticleID: Article.ID?
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Save Article…") { NotificationCenter.default.post(name: .sifrAddArticle, object: nil) }
@@ -67,18 +73,27 @@ struct SifrCommands: Commands {
             Button("Export Library Backup…") { NotificationCenter.default.post(name: .sifrExportBackup, object: nil) }
             Button("Restore Library Backup…") { NotificationCenter.default.post(name: .sifrRestoreBackup, object: nil) }
         }
+        CommandGroup(after: .textEditing) {
+            Button("Search Library…") { NotificationCenter.default.post(name: .sifrSearchLibrary, object: nil) }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+        }
         CommandMenu("Article") {
             Button("Find in article…") { NotificationCenter.default.post(name: .sifrFindArticle, object: nil) }
                 .keyboardShortcut("f")
+                .disabled(selectedArticleID == nil)
             Divider()
             Button("Mark Read / Unread") { NotificationCenter.default.post(name: .sifrMarkComplete, object: nil) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(selectedArticleID == nil)
             Button("Favorite / Unfavorite") { NotificationCenter.default.post(name: .sifrToggleFavorite, object: nil) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(selectedArticleID == nil)
             Button("Archive / Move to Library") { NotificationCenter.default.post(name: .sifrToggleArchive, object: nil) }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(selectedArticleID == nil)
             Button("Toggle Notes & Highlights") { NotificationCenter.default.post(name: .sifrToggleInspector, object: nil) }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(selectedArticleID == nil)
             Divider()
             Button("Previous Article") { NotificationCenter.default.post(name: .sifrSelectPrevious, object: nil) }
                 .keyboardShortcut(.upArrow, modifiers: [.option])

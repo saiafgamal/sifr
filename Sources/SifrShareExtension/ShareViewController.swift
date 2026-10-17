@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 final class SifrShareViewController: NSViewController {
     private let logger = Logger(subsystem: "org.sifrapp.Sifr.ShareExtension", category: "intake")
     private let statusLabel = NSTextField(labelWithString: "Saving to Sifr…")
+    private let progress = NSProgressIndicator()
     private var hasStarted = false
 
     override func loadView() {
@@ -25,7 +26,6 @@ final class SifrShareViewController: NSViewController {
         statusLabel.maximumNumberOfLines = 2
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let progress = NSProgressIndicator()
         progress.style = .spinning
         progress.controlSize = .small
         progress.startAnimation(nil)
@@ -133,6 +133,8 @@ final class SifrShareViewController: NSViewController {
     private func fail(_ message: String) {
         statusLabel.stringValue = message
         statusLabel.textColor = .systemRed
+        progress.stopAnimation(nil)
+        progress.isHidden = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.extensionContext?.cancelRequest(withError: ShareError(message: message))
         }

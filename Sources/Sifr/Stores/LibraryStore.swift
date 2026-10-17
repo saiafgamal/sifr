@@ -6,7 +6,8 @@ import Observation
 @Observable
 final class LibraryStore {
     private(set) var articles: [Article] = []
-    var isFetching = false
+    private(set) var fetchingIDs: Set<Article.ID> = []
+    var isFetching: Bool { !fetchingIDs.isEmpty }
     var statusMessage: String?
     var lastError: String?
     var browserArticleID: Article.ID?
@@ -15,23 +16,34 @@ final class LibraryStore {
     private let extractor = ArticleExtractor()
     private var loadFailed = false
     private var recoveredFromBackup = false
+    private var persistTask: Task<Void, Never>?
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Self.defaultLibraryURL()
         load()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushPendingPersist() }
+        }
     }
 
     var tags: [String] {
-        Array(Set(articles.filter { $0.trashedAt == nil }.flatMap(\.tags))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        dedupedCaseInsensitively(articles.filter { $0.trashedAt == nil }.flatMap(\.tags))
     }
 
     var folders: [String] {
         let builtInFolders = ["", "unread", "archive", "starred", "liked"]
-        return Array(Set(articles.filter { $0.trashedAt == nil }.map(\.folder).filter { !builtInFolders.contains($0.lowercased()) }))
+        return dedupedCaseInsensitively(articles.filter { $0.trashedAt == nil }.map(\.folder).filter { !builtInFolders.contains($0.lowercased()) })
+    }
+
+    private func dedupedCaseInsensitively(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .filter { seen.insert($0.lowercased()).inserted }
     }
 
     func articles(in section: LibrarySection, search: String = "") -> [Article] {
+        let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let sectionFiltered = articles.filter { article in
             if article.trashedAt != nil { return section == .trash }
             return switch section {
@@ -46,7 +58,7 @@ final class LibraryStore {
             case .folder(let folder): article.folder.caseInsensitiveCompare(folder) == .orderedSame
             }
         }
-        let searchPool = search.isEmpty ? sectionFiltered : articles.filter { $0.trashedAt == nil }
+        let searchPool = search.isEmpty ? sectionFiltered : articles.filter { ($0.trashedAt != nil) == (section == .trash) }
         let searched = search.isEmpty ? searchPool : searchPool.filter {
             $0.title.localizedCaseInsensitiveContains(search) ||
             $0.author.localizedCaseInsensitiveContains(search) ||
@@ -60,8 +72,16 @@ final class LibraryStore {
                 $0.note.localizedCaseInsensitiveContains(search)
             }
         }
+        func sortDate(_ article: Article) -> Date {
+            switch section {
+            case .trash: article.trashedAt ?? article.savedAt
+            case .completed: article.completedAt ?? article.savedAt
+            default: article.savedAt
+            }
+        }
         return searched.sorted { lhs, rhs in
-            if lhs.savedAt != rhs.savedAt { return lhs.savedAt > rhs.savedAt }
+            let lhsDate = sortDate(lhs), rhsDate = sortDate(rhs)
+            if lhsDate != rhsDate { return lhsDate > rhsDate }
             return lhs.id.uuidString < rhs.id.uuidString
         }
     }
@@ -71,35 +91,47 @@ final class LibraryStore {
         return articles.first { $0.id == id }
     }
 
-    func add(url: URL, tags: [String] = []) async -> Article.ID {
-        if let existing = articles.first(where: { normalizedURL($0.url) == normalizedURL(url) }) {
+    func add(url: URL, title: String? = nil, tags: [String] = []) -> Article.ID {
+        let key = duplicateKey(url)
+        if let existing = articles.first(where: { duplicateKey($0.url) == key }) {
             if !tags.isEmpty {
                 setTags(existing.id, tags: existing.tags + tags)
             }
-            statusMessage = "Already in your library"
+            if existing.trashedAt != nil {
+                mutate(existing.id) { $0.trashedAt = nil; $0.savedAt = Date() }
+                statusMessage = "Restored from Trash"
+            } else {
+                statusMessage = "Already in your library"
+            }
             return existing.id
         }
-        var article = Article(url: url, title: url.host ?? url.absoluteString, tags: tags)
+        var seedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if seedTitle.isEmpty { seedTitle = url.host ?? url.absoluteString }
+        var article = Article(url: url, title: seedTitle, tags: tags)
         article.normalize()
         articles.insert(article, at: 0)
         persist()
-        await refresh(article.id)
-        return article.id
+        let id = article.id
+        Task { await self.refresh(id) }
+        return id
     }
 
     func refresh(_ id: Article.ID) async {
-        guard let article = article(id: id) else { return }
-        isFetching = true
-        lastError = nil
-        defer { isFetching = false }
+        guard let article = article(id: id), !fetchingIDs.contains(id) else { return }
+        fetchingIDs.insert(id)
+        defer { fetchingIDs.remove(id) }
         do {
             let result = try await extractor.extract(from: article.url)
+            let finalKey = duplicateKey(result.finalURL)
+            let resolvedURL: URL? = finalKey != duplicateKey(article.url)
+                && !articles.contains(where: { $0.id != id && duplicateKey($0.url) == finalKey }) ? result.finalURL : nil
             mutate(id) { updated in
+                if let resolvedURL { updated.url = resolvedURL }
                 if !result.title.isEmpty { updated.title = result.title }
                 updated.author = result.author
                 updated.excerpt = result.excerpt
                 updated.content = result.content
-                updated.sourceHTML = result.html
+                updated.sourceHTML = ""
                 updated.readerHTML = result.readerHTML
                 if let data = result.documentData, let fileExtension = result.documentExtension {
                     updated.localDocumentName = saveDocument(data, id: id, fileExtension: fileExtension)
@@ -108,6 +140,10 @@ final class LibraryStore {
             statusMessage = "Saved for offline reading"
         } catch ArticleExtractionError.browserVerificationRequired {
             browserArticleID = id
+        } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
             lastError = error.localizedDescription
         }
@@ -121,7 +157,7 @@ final class LibraryStore {
             updated.author = result.author
             updated.excerpt = result.excerpt
             updated.content = result.content
-            updated.sourceHTML = result.html
+            updated.sourceHTML = ""
             updated.readerHTML = result.readerHTML
         }
         statusMessage = "Saved for offline reading"
@@ -136,7 +172,9 @@ final class LibraryStore {
 
     private func importRecords(_ records: [InstapaperRecord]) -> Int {
         var added = 0
-        for record in records where !articles.contains(where: { normalizedURL($0.url) == normalizedURL(record.url) }) {
+        var seen = Set(articles.map { duplicateKey($0.url) })
+        for record in records {
+            guard seen.insert(duplicateKey(record.url)).inserted else { continue }
             var article = Article(
                 url: record.url,
                 title: record.title,
@@ -168,17 +206,17 @@ final class LibraryStore {
             $0.completedAt = completed ? Date() : nil
             if completed { $0.readingProgress = 1 }
             else if $0.readingProgress >= 1 { $0.readingProgress = 0 }
-            if completed && UserDefaults.standard.bool(forKey: "reader.autoArchiveCompleted") { $0.isArchived = true }
+            if UserDefaults.standard.bool(forKey: "reader.autoArchiveCompleted") { $0.isArchived = completed }
         }
     }
     func setProgress(_ id: Article.ID, progress: Double) {
         let clamped = min(max(progress, 0), 1)
-        if let current = article(id: id)?.readingProgress,
-           abs(current - clamped) < 0.01 { return }
-        mutate(id) {
-            $0.readingProgress = clamped
-            $0.lastReadAt = Date()
-        }
+        guard let index = articles.firstIndex(where: { $0.id == id }) else { return }
+        if abs(articles[index].readingProgress - clamped) < 0.01 { return }
+        articles[index].readingProgress = clamped
+        articles[index].lastReadAt = Date()
+        articles[index].normalize()
+        schedulePersist()
     }
     func setDirection(_ id: Article.ID, direction: ReadingDirection) { mutate(id) { $0.direction = direction } }
     func setTags(_ id: Article.ID, tags: [String]) { mutate(id) { $0.tags = tags; $0.normalize() } }
@@ -203,6 +241,10 @@ final class LibraryStore {
     func addHighlight(_ id: Article.ID, text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        if article(id: id)?.highlights.contains(where: { $0.text == clean }) == true {
+            statusMessage = "Already highlighted"
+            return
+        }
         mutate(id) { $0.highlights.append(ArticleHighlight(text: clean)) }
     }
     func deleteHighlight(_ id: Article.ID, highlightID: ArticleHighlight.ID) { mutate(id) { $0.highlights.removeAll { $0.id == highlightID } } }
@@ -222,16 +264,32 @@ final class LibraryStore {
         persist()
         statusMessage = "Article permanently deleted"
     }
+    func emptyTrash() {
+        let trashed = articles.filter { $0.trashedAt != nil }
+        guard !trashed.isEmpty else { return }
+        for name in trashed.compactMap(\.localDocumentName) {
+            try? FileManager.default.removeItem(at: assetsDirectory.appendingPathComponent(name))
+        }
+        articles.removeAll { $0.trashedAt != nil }
+        persist()
+        statusMessage = "Emptied Trash (\(trashed.count) article\(trashed.count == 1 ? "" : "s"))"
+    }
 
     func exportBackup(to url: URL) throws {
+        guard !loadFailed else { throw LibraryExportError.libraryUnreadable }
+        flushPendingPersist()
         let data = try encoder.encode(articles)
         if url.pathExtension.lowercased() == "sifrbackup" {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            try data.write(to: url.appendingPathComponent("library.json"), options: .atomic)
-            if FileManager.default.fileExists(atPath: assetsDirectory.path) {
-                try FileManager.default.copyItem(at: assetsDirectory, to: url.appendingPathComponent("Assets", isDirectory: true))
+            let fm = FileManager.default
+            let staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+            defer { try? fm.removeItem(at: staging) }
+            let staged = staging.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+            try fm.createDirectory(at: staged, withIntermediateDirectories: true)
+            try data.write(to: staged.appendingPathComponent("library.json"), options: .atomic)
+            if fm.fileExists(atPath: assetsDirectory.path) {
+                try fm.copyItem(at: assetsDirectory, to: staged.appendingPathComponent("Assets", isDirectory: true))
             }
+            _ = try fm.replaceItemAt(url, withItemAt: staged)
         } else {
             try data.write(to: url, options: .atomic)
         }
@@ -282,15 +340,30 @@ final class LibraryStore {
         persist()
     }
 
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.persist()
+        }
+    }
+
+    func flushPendingPersist() {
+        if persistTask != nil { persist() }
+    }
+
     private func load() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
             articles = try decoder.decode([Article].self, from: Data(contentsOf: fileURL))
+            for index in articles.indices { articles[index].normalize() }
         } catch {
             let backupURL = backupFileURL
             if let backupData = try? Data(contentsOf: backupURL),
                let recovered = try? decoder.decode([Article].self, from: backupData) {
                 articles = recovered
+                for index in articles.indices { articles[index].normalize() }
                 recoveredFromBackup = true
                 lastError = "The library file was damaged. Sifr recovered the previous local version."
                 statusMessage = "Recovered library backup"
@@ -302,6 +375,8 @@ final class LibraryStore {
     }
 
     private func persist() {
+        persistTask?.cancel()
+        persistTask = nil
         guard !loadFailed else {
             lastError = "Sifr did not overwrite the unreadable library. Restore a valid backup first."
             return
@@ -323,6 +398,21 @@ final class LibraryStore {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.fragment = nil
         return components?.string?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? url.absoluteString
+    }
+
+    private func duplicateKey(_ url: URL) -> String {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        c.scheme = "https"
+        c.fragment = nil
+        c.user = nil; c.password = nil
+        c.host = c.host?.lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        if c.path.hasSuffix("/") { c.path.removeLast() }
+        let tracking: Set<String> = ["fbclid", "gclid", "mc_cid", "mc_eid"]
+        let items = (c.queryItems ?? [])
+            .filter { !($0.name.lowercased().hasPrefix("utm_") || tracking.contains($0.name.lowercased())) }
+            .sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        c.queryItems = items.isEmpty ? nil : items
+        return c.string ?? url.absoluteString
     }
 
     private static func defaultLibraryURL() -> URL {
@@ -365,6 +455,11 @@ final class LibraryStore {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }
+}
+
+enum LibraryExportError: LocalizedError {
+    case libraryUnreadable
+    var errorDescription: String? { "The library could not be opened, so there is nothing to export. Restore a backup first." }
 }
 
 enum LibraryRestoreError: LocalizedError {

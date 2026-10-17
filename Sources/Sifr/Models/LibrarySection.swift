@@ -11,6 +11,13 @@ enum LibrarySection: Hashable, Identifiable {
     case tag(String)
     case folder(String)
 
+    init?(id: String) {
+        if id.hasPrefix("tag:") { self = .tag(String(id.dropFirst(4))); return }
+        if id.hasPrefix("folder:") { self = .folder(String(id.dropFirst(7))); return }
+        guard let match = [LibrarySection.inbox, .reading, .completed, .favorites, .archive, .trash, .all].first(where: { $0.id == id }) else { return nil }
+        self = match
+    }
+
     var id: String {
         switch self {
         case .tag(let tag): "tag:\(tag)"

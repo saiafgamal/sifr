@@ -8,6 +8,8 @@ struct ArticleListView: View {
     let store: LibraryStore
     let onAddArticle: () -> Void
 
+    @State private var pendingDeleteID: Article.ID?
+
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -18,11 +20,13 @@ struct ArticleListView: View {
                 emptyState
             } else {
                 List(articles, selection: $selection) { article in
-                    ArticleRow(article: article)
+                    ArticleRow(article: article, searchTerm: searchText.trimmingCharacters(in: .whitespacesAndNewlines))
                         .tag(article.id)
                         .contextMenu {
                             if article.trashedAt != nil {
                                 Button("Restore to Library") { store.restoreFromTrash(article.id) }
+                                Divider()
+                                Button("Delete Permanently…", role: .destructive) { pendingDeleteID = article.id }
                             } else {
                                 Button(article.isCompleted ? "Mark Unread" : "Mark Read") {
                                     store.markCompleted(article.id, completed: !article.isCompleted)
@@ -40,6 +44,15 @@ struct ArticleListView: View {
         }
         .background(InterfaceStyle.content)
         .navigationTitle(isSearching ? "Search Results" : section.title)
+        .alert("Permanently Delete Article?", isPresented: Binding(get: { pendingDeleteID != nil }, set: { if !$0 { pendingDeleteID = nil } }), presenting: pendingDeleteID) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Permanently", role: .destructive) {
+                if selection == id { selection = nil }
+                store.permanentlyDelete(id)
+            }
+        } message: { id in
+            Text("“\(store.article(id: id)?.title ?? "")” and its notes, highlights, and local document will be removed from this Mac. This cannot be undone.")
+        }
     }
 
     private var emptyState: some View {
@@ -84,11 +97,24 @@ struct ArticleListView: View {
 
 private struct ArticleRow: View {
     let article: Article
+    let searchTerm: String
 
     private var progressLabel: String? {
-        guard !article.isCompleted, article.readingProgress > 0, article.readingProgress < 1 else { return nil }
-        let percent = min(99, max(1, Int(article.readingProgress * 100)))
+        guard !article.isCompleted, article.readingProgress > 0 else { return nil }
+        let percent = article.readingProgress >= 1 ? 100 : min(99, max(1, Int(article.readingProgress * 100)))
         return "\(percent)% read"
+    }
+
+    private var matchHint: String? {
+        guard !searchTerm.isEmpty,
+              !article.title.localizedCaseInsensitiveContains(searchTerm),
+              !article.domain.localizedCaseInsensitiveContains(searchTerm) else { return nil }
+        if let note = article.notes.first(where: { $0.text.localizedCaseInsensitiveContains(searchTerm) }) { return note.text }
+        if let highlight = article.highlights.first(where: { $0.text.localizedCaseInsensitiveContains(searchTerm) || $0.note.localizedCaseInsensitiveContains(searchTerm) }) {
+            return highlight.note.localizedCaseInsensitiveContains(searchTerm) ? highlight.note : highlight.text
+        }
+        if let tag = article.tags.first(where: { $0.localizedCaseInsensitiveContains(searchTerm) }) { return "#\(tag)" }
+        return nil
     }
 
     private var accessibilityDescription: String {
@@ -99,6 +125,7 @@ private struct ArticleRow: View {
         else { details.append(progressLabel ?? "Unread") }
         if article.trashedAt != nil { details.append("In Trash") }
         else if article.isArchived { details.append("Archived") }
+        if let matchHint { details.append("Matches \(matchHint)") }
         return details.joined(separator: ", ")
     }
 
@@ -109,7 +136,6 @@ private struct ArticleRow: View {
                     .font(.system(size: 13, weight: article.isCompleted ? .regular : .semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                    .environment(\.layoutDirection, article.resolvedDirection == .rightToLeft ? .rightToLeft : .leftToRight)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if article.isFavorite {
                     Image(systemName: "star.fill")
@@ -138,7 +164,15 @@ private struct ArticleRow: View {
             }
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
+            if let matchHint {
+                Text(matchHint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .environment(\.layoutDirection, article.resolvedDirection == .rightToLeft ? .rightToLeft : .leftToRight)
         .padding(.vertical, 8)
         .help(article.title)
         .accessibilityElement(children: .ignore)

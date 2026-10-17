@@ -134,11 +134,18 @@ private struct ArticleCaptureWebView: NSViewRepresentable {
             parent.isLoading = false
             parent.displayedURL = webView.url?.absoluteString ?? parent.url.absoluteString
         }
+        private static func isInterruption(_ error: Error) -> Bool {
+            let nsError = error as NSError
+            return (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+                || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
+        }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+            guard !Self.isInterruption(error) else { return }
             parent.isLoading = false
             parent.error = error.localizedDescription
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+            guard !Self.isInterruption(error) else { return }
             parent.isLoading = false
             parent.error = error.localizedDescription
         }

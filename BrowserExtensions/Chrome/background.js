@@ -14,9 +14,9 @@ async function showStatus(tabId, ok, message) {
   await chrome.action.setBadgeText({ tabId, text: ok ? "✓" : "!" });
   await chrome.action.setTitle({ tabId, title: message });
   setTimeout(() => {
-    chrome.action.setBadgeText({ tabId, text: "" });
-    chrome.action.setTitle({ tabId, title: "Save this page to Sifr" });
-  }, 2500);
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    chrome.action.setTitle({ tabId, title: "Save this page to Sifr" }).catch(() => {});
+  }, ok ? 2500 : 10000);
 }
 
 async function save(url, title, tabId) {

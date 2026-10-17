@@ -1,8 +1,10 @@
 # Sifr
 
-**A free, open-source alternative to Instapaper for macOS.**
+**A free, open-source alternative to Instapaper for macOS and Android.**
 
-Save articles for later, read them offline, and make the reading experience your own. Sifr combines a native sidebar library with natural English LTR and Arabic RTL reading, 36 themes, and your choice of any font family installed on your Mac.
+Save articles for later, read them offline, and make the reading experience your own. Sifr combines a native sidebar library with natural English LTR and Arabic RTL reading, 35 themes, and your choice of any font family installed on your Mac.
+
+The [Android app](android/README.md) brings the local library, reader, annotations, themes, font-file import, and Android sharing to phones. Its source, emulator tests, and APK build instructions are in [`android/`](android/).
 
 No Sifr account or subscription is required. Your library, progress, notes, and highlights stay on your Mac.
 
@@ -24,7 +26,7 @@ The screenshot below shows **“الذكاء الاصطناعي: لم نعد و�
 
 ## Make it comfortable to read
 
-**36 reading themes** cover deep black gradients, colored dark surfaces, warm light backgrounds, and fine paper textures. Switch themes from the reading appearance control, then adjust text size, line spacing, and column width.
+**35 reading themes** cover deep black gradients, colored dark surfaces, warm light backgrounds, and fine paper textures. Switch themes from the reading appearance control, then adjust text size, line spacing, and column width.
 
 | Family | Themes |
 | --- | --- |
@@ -50,7 +52,7 @@ The screenshot below shows **“الذكاء الاصطناعي: لم نعد و�
 - Save links through macOS sharing, the app's Save Article dialog, or the Chrome extension.
 - Use **Download Using Browser** for sites that need JavaScript or browser verification. After completing the site's check, choose **Save Loaded Article** to save the loaded page.
 
-Sifr currently focuses on a local macOS library. It does not provide cloud sync, an iPhone app, or an Instapaper account connection. Website sign-in, verification, and access restrictions still apply.
+Sifr provides local libraries on macOS and Android. It does not provide cloud sync, an iPhone app, or an Instapaper account connection. Website sign-in, verification, and access restrictions still apply.
 
 ## Build and run
 

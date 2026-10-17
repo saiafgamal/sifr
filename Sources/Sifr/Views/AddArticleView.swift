@@ -9,7 +9,6 @@ struct AddArticleView: View {
     @State private var urlText = Self.validClipboardURL()
     @State private var tagsText = ""
     @State private var validationMessage: String?
-    @State private var isSaving = false
     @FocusState private var urlFocused: Bool
 
     var body: some View {
@@ -38,12 +37,11 @@ struct AddArticleView: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(isSaving ? "Saving…" : "Save article") { save() }
+                Button("Save article") { save() }
                     .buttonStyle(.borderedProminent)
                     .tint(InterfaceStyle.saveAction)
                     .foregroundStyle(.white)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isSaving)
             }
         }
         .padding(24)
@@ -51,7 +49,6 @@ struct AddArticleView: View {
     }
 
     private func save() {
-        guard !isSaving else { return }
         let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         guard let url = URL(string: normalized), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -61,13 +58,10 @@ struct AddArticleView: View {
             return
         }
         validationMessage = nil
-        isSaving = true
         let tags = tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        Task {
-            let id = await store.add(url: url, tags: tags)
-            onSaved(id)
-            dismiss()
-        }
+        let id = store.add(url: url, tags: tags)
+        onSaved(id)
+        dismiss()
     }
 
     private static func validClipboardURL() -> String {

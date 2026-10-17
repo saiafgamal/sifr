@@ -86,5 +86,6 @@ struct Article: Identifiable, Codable, Hashable, Sendable {
         tags = Array(Set(tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         readingProgress = min(max(readingProgress, 0), 1)
+        sourceHTML = ""
     }
 }

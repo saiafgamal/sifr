@@ -28,7 +28,7 @@ struct CSVImporter {
         }
         let rows = parse(source.replacingOccurrences(of: "\u{FEFF}", with: ""))
         guard let header = rows.first else { return [] }
-        let keys = Dictionary(uniqueKeysWithValues: header.enumerated().map { ($1, $0) })
+        let keys = Dictionary(header.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         guard let urlIndex = keys["URL"], let titleIndex = keys["Title"] else {
             throw CSVImportError.missingColumns
         }

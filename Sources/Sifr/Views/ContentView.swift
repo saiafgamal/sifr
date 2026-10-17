@@ -6,25 +6,34 @@ private extension UTType {
     static let sifrBackup = UTType(exportedAs: "org.sifrapp.sifr.backup", conformingTo: .package)
 }
 
+private struct VisibleKey: Equatable {
+    let section: LibrarySection
+    let search: String
+    let ids: [Article.ID]
+}
+
 struct ContentView: View {
     let store: LibraryStore
 
     @State private var section: LibrarySection = .inbox
     @State private var selectedArticleID: Article.ID?
     @State private var searchText = ""
+    @State private var searchPresented = false
     @State private var showAddArticle = false
     @State private var showInspector = false
     @State private var showAppearance = false
     @State private var windowWidth: CGFloat = 1380
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("library.lastSection") private var lastSectionID = ""
+    @AppStorage("library.lastArticleID") private var lastArticleID = ""
 
-    private var libraryColumns: some View {
+    private func libraryColumns(_ visible: [Article]) -> some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(store: store, selection: $section, onAddArticle: { showAddArticle = true })
                 .navigationSplitViewColumnWidth(min: 180, ideal: 216, max: 280)
         } content: {
             ArticleListView(
-                articles: store.articles(in: section, search: searchText),
+                articles: visible,
                 section: section,
                 selection: $selectedArticleID,
                 searchText: $searchText,
@@ -42,16 +51,44 @@ struct ContentView: View {
         }
     }
 
-    var body: some View {
-        libraryColumns
+    private var visible: [Article] { store.articles(in: section, search: searchText) }
+
+    private var navigationLayer: some View {
+        libraryColumns(visible)
         .tint(Color.primary)
+        .focusedSceneValue(\.selectedArticleID, selectedArticleID)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             windowWidth = width
         }
-        .searchable(text: $searchText, placement: .sidebar, prompt: "Search your library")
-        .onChange(of: searchText) { _, newValue in
-            if !newValue.isEmpty { section = .all }
+        .searchable(text: $searchText, isPresented: $searchPresented, placement: .sidebar, prompt: "Search your library")
+        .onChange(of: section) { _, newSection in
+            lastSectionID = newSection.id
+            if !searchText.isEmpty { searchText = "" }
+            if let id = selectedArticleID,
+               !store.articles(in: newSection).contains(where: { $0.id == id }) {
+                selectedArticleID = nil
+            }
         }
+        .onChange(of: selectedArticleID) { _, new in lastArticleID = new?.uuidString ?? "" }
+        .onChange(of: VisibleKey(section: section, search: searchText, ids: visible.map(\.id))) { old, new in
+            guard old.section == new.section, old.search == new.search,
+                  let id = selectedArticleID, !new.ids.contains(id),
+                  let index = old.ids.firstIndex(of: id) else { return }
+            selectedArticleID = new.ids.isEmpty ? nil : new.ids[min(index, new.ids.count - 1)]
+        }
+        .onChange(of: store.articles.count) { _, _ in
+            if store.article(id: selectedArticleID) == nil { selectedArticleID = nil }
+        }
+        .onChange(of: store.folders) { _, folders in
+            if case .folder(let name) = section, !folders.contains(name) { section = .all }
+        }
+        .onChange(of: store.tags) { _, tags in
+            if case .tag(let name) = section, !tags.contains(name) { section = .all }
+        }
+    }
+
+    private var commandLayer: some View {
+        navigationLayer
         .toolbar {
             ToolbarItemGroup {
                 Button { showAppearance.toggle() } label: { Label("Reading Appearance", systemImage: "textformat") }
@@ -63,33 +100,33 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAddArticle) {
             AddArticleView(store: store) { id in
+                searchText = ""
                 selectedArticleID = id
                 section = .all
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sifrAddArticle)) { _ in showAddArticle = true }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrAddArticle)) { _ in if store.browserArticleID == nil { showAddArticle = true } }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrSearchLibrary)) { _ in searchPresented = true }
         .onReceive(NotificationCenter.default.publisher(for: .sifrImport)) { _ in importExport() }
         .onReceive(NotificationCenter.default.publisher(for: .sifrExportBackup)) { _ in exportBackup() }
         .onReceive(NotificationCenter.default.publisher(for: .sifrRestoreBackup)) { _ in restoreBackup() }
         .onReceive(NotificationCenter.default.publisher(for: .sifrToggleInspector)) { _ in
             if selectedArticleID != nil { showInspector.toggle() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sifrMarkComplete)) { _ in
-            guard let id = selectedArticleID, let article = store.article(id: id) else { return }
-            store.markCompleted(id, completed: !article.isCompleted)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sifrToggleFavorite)) { _ in
-            if let id = selectedArticleID { store.toggleFavorite(id) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sifrToggleArchive)) { _ in
-            if let id = selectedArticleID { store.toggleArchive(id) }
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrMarkComplete)) { _ in toggleCompleted() }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrToggleFavorite)) { _ in toggleFavorite() }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrToggleArchive)) { _ in toggleArchive() }
         .onReceive(NotificationCenter.default.publisher(for: .sifrSelectNext)) { _ in selectAdjacent(offset: 1) }
         .onReceive(NotificationCenter.default.publisher(for: .sifrSelectPrevious)) { _ in selectAdjacent(offset: -1) }
+    }
+
+    var body: some View {
+        commandLayer
         .task {
-            await saveIncomingRequests()
+            restoreLastLocation()
+            saveIncomingRequests()
             for await _ in NotificationCenter.default.notifications(named: .sifrIncomingSave) {
-                await saveIncomingRequests()
+                saveIncomingRequests()
             }
         }
         .modifier(BrowserArticleDownloadSheet(store: store, isPresentationAllowed: !showAddArticle))
@@ -115,12 +152,46 @@ struct ContentView: View {
         }
     }
 
-    private func saveIncomingRequests() async {
+    private var activeArticle: Article? {
+        guard let article = store.article(id: selectedArticleID), article.trashedAt == nil else { return nil }
+        return article
+    }
+
+    private func toggleCompleted() {
+        guard let article = activeArticle else { return }
+        store.markCompleted(article.id, completed: !article.isCompleted)
+    }
+
+    private func toggleFavorite() {
+        guard let article = activeArticle else { return }
+        store.toggleFavorite(article.id)
+    }
+
+    private func toggleArchive() {
+        guard let article = activeArticle else { return }
+        store.toggleArchive(article.id)
+    }
+
+    private func restoreLastLocation() {
+        if let restored = LibrarySection(id: lastSectionID) {
+            switch restored {
+            case .folder(let name): if store.folders.contains(name) { section = restored }
+            case .tag(let name): if store.tags.contains(name) { section = restored }
+            default: section = restored
+            }
+        }
+        if let id = UUID(uuidString: lastArticleID), let article = store.article(id: id), article.trashedAt == nil {
+            selectedArticleID = id
+        }
+    }
+
+    private func saveIncomingRequests() {
         let requests = IncomingSaveRouter.shared.drain()
         guard !requests.isEmpty else { return }
+        searchText = ""
         section = .all
         for request in requests {
-            selectedArticleID = await store.add(url: request.url)
+            selectedArticleID = store.add(url: request.url, title: request.title)
         }
     }
 
@@ -133,7 +204,7 @@ struct ContentView: View {
         do {
             _ = try store.importInstapaperCSV(at: url)
             section = .all
-            selectedArticleID = store.articles.first?.id
+            selectedArticleID = store.articles(in: .all).first?.id
         } catch {
             store.lastError = error.localizedDescription
         }
@@ -155,6 +226,14 @@ struct ContentView: View {
         panel.allowedContentTypes = [.sifrBackup, .json]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let alert = NSAlert()
+        alert.messageText = "Replace your library with this backup?"
+        alert.informativeText = "Your current \(store.articles.count) articles, with their notes, highlights, tags and reading progress, will be replaced. Anything saved after this backup was made will be lost."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Replace Library")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             try store.restoreBackup(from: url)
             section = .all
@@ -165,6 +244,8 @@ struct ContentView: View {
     }
 
     private func selectAdjacent(offset: Int) {
+        guard !showAddArticle else { return }
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { return }
         let visible = store.articles(in: section, search: searchText)
         guard !visible.isEmpty else { return }
         guard let selectedArticleID,

@@ -102,16 +102,26 @@ struct InteractiveSourceWebView: NSViewRepresentable {
             parent.isLoading = false
         }
 
+        // A newer navigation replaced this one, or WebKit handed the response off; neither is a page failure.
+        private static func isInterruption(_ error: Error) -> Bool {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return true }
+            if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return true }
+            return false
+        }
+
         func webView(
             _ webView: WKWebView,
             didFailProvisionalNavigation navigation: WKNavigation?,
             withError error: Error
         ) {
+            guard !Self.isInterruption(error) else { return }
             parent.isLoading = false
             parent.errorMessage = error.localizedDescription
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+            guard !Self.isInterruption(error) else { return }
             parent.isLoading = false
             parent.errorMessage = error.localizedDescription
         }

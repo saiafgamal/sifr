@@ -5,8 +5,8 @@ struct SpeedReaderView: View {
     let onProgress: (Double) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int
-    @State private var isPlaying = true
-    @State private var wordsPerMinute = 300.0
+    @State private var isPlaying = false
+    @AppStorage("reader.wordsPerMinute") private var wordsPerMinute = 300.0
 
     private var words: [Substring] { article.content.split(whereSeparator: \Character.isWhitespace) }
 
@@ -40,12 +40,18 @@ struct SpeedReaderView: View {
 
             ProgressView(value: words.isEmpty ? 0 : Double(index), total: Double(max(words.count - 1, 1)))
             HStack(spacing: 18) {
-                Button { index = max(0, index - 10) } label: { Image(systemName: "gobackward.10") }
+                Button { index = max(0, index - 10) } label: { Label("Back 10 words", systemImage: "gobackward.10") }
+                    .labelStyle(.iconOnly).help("Back 10 words")
+                    .keyboardShortcut("[", modifiers: [])
                 Button { isPlaying.toggle() } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill").frame(width: 24)
+                    Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill").labelStyle(.iconOnly).frame(width: 24)
                 }
                 .buttonStyle(.borderedProminent)
-                Button { index = min(max(words.count - 1, 0), index + 10) } label: { Image(systemName: "goforward.10") }
+                .help(isPlaying ? "Pause (Space)" : "Play (Space)")
+                .keyboardShortcut(.space, modifiers: [])
+                Button { index = min(max(words.count - 1, 0), index + 10) } label: { Label("Forward 10 words", systemImage: "goforward.10") }
+                    .labelStyle(.iconOnly).help("Forward 10 words")
+                    .keyboardShortcut("]", modifiers: [])
                 Button { index = 0; isPlaying = false } label: { Image(systemName: "arrow.counterclockwise") }
                     .help("Start over")
             }

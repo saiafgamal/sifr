@@ -12,6 +12,7 @@ struct ExtractedArticle: Sendable {
     let readerHTML: String
     let documentData: Data?
     let documentExtension: String?
+    let finalURL: URL
 }
 
 enum ArticleExtractionError: LocalizedError, Equatable {
@@ -42,7 +43,8 @@ actor ArticleExtractor {
         guard let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
             throw ArticleExtractionError.invalidResponse
         }
-        let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        let finalURL = http.url ?? url
+        let html = Self.decodeHTML(data, headerCharset: http.textEncodingName)
         guard !html.isEmpty else { throw ArticleExtractionError.emptyPage }
 
         let isPDF = http.mimeType?.lowercased() == "application/pdf" || data.starts(with: Data("%PDF".utf8))
@@ -63,11 +65,29 @@ actor ArticleExtractor {
                 html: "",
                 readerHTML: "",
                 documentData: data,
-                documentExtension: "pdf"
+                documentExtension: "pdf",
+                finalURL: finalURL
             )
         }
 
-        return try await extractRenderedPage(html, url: http.url ?? url)
+        return try await extractRenderedPage(html, url: finalURL)
+    }
+
+    nonisolated static func decodeHTML(_ data: Data, headerCharset: String?) -> String {
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+        var names: [String] = []
+        if let headerCharset { names.append(headerCharset) }
+        let head = String(data: data.prefix(2048), encoding: .isoLatin1) ?? ""
+        if let match = head.range(of: #"charset=["']?([A-Za-z0-9._-]+)"#, options: [.regularExpression, .caseInsensitive]) {
+            names.append(String(head[match].drop(while: { $0 != "=" }).dropFirst()).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")))
+        }
+        for name in names {
+            let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            guard cf != kCFStringEncodingInvalidId else { continue }
+            let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+            if let decoded = String(data: data, encoding: encoding) { return decoded }
+        }
+        return String(data: data, encoding: .isoLatin1) ?? ""
     }
 
     func extractRenderedPage(_ html: String, url: URL) async throws -> ExtractedArticle {
@@ -83,7 +103,8 @@ actor ArticleExtractor {
             html: html,
             readerHTML: offlineReaderHTML,
             documentData: nil,
-            documentExtension: nil
+            documentExtension: nil,
+            finalURL: url
         )
     }
 
@@ -110,7 +131,7 @@ actor ArticleExtractor {
               let imageElements = try? body.select("img[src]") else { return html }
 
         var urls: [URL] = []
-        for element in imageElements.prefix(16) {
+        for element in imageElements.prefix(48) {
             guard let source = try? element.attr("src"),
                   let url = URL(string: source, relativeTo: baseURL)?.absoluteURL,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
@@ -125,7 +146,7 @@ actor ArticleExtractor {
                     request.setValue("Mozilla/5.0 Sifr/0.2", forHTTPHeaderField: "User-Agent")
                     do {
                         let (data, response) = try await URLSession.shared.data(for: request)
-                        guard data.count >= 1_024, data.count <= 8_000_000,
+                        guard data.count >= 256, data.count <= 8_000_000,
                               let http = response as? HTTPURLResponse,
                               (200..<300).contains(http.statusCode),
                               let mime = http.mimeType, mime.lowercased().hasPrefix("image/") else {
@@ -148,6 +169,7 @@ actor ArticleExtractor {
         }
 
         for element in imageElements {
+            if (try? element.attr("src"))?.lowercased().hasPrefix("data:image/") == true { continue }
             guard let source = try? element.attr("src"),
                   let url = URL(string: source, relativeTo: baseURL)?.absoluteURL else {
                 _ = try? element.remove()

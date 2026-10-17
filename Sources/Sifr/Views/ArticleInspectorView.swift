@@ -53,7 +53,7 @@ struct ArticleInspectorView: View {
 
                 inspectorSection("Highlights") {
                     if article.highlights.isEmpty {
-                        Text("Select text in the reader, then choose Save highlight.")
+                        Text(canHighlight ? "Select text in the reader, then choose Save highlight." : "Highlights are not available for this document.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(article.highlights) { highlight in
@@ -82,14 +82,19 @@ struct ArticleInspectorView: View {
     }
 
     private func saveTags() {
-        store.setTags(article.id, tags: tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        store.setTags(article.id, tags: tagsText.split(whereSeparator: { $0 == "," || $0 == "،" }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
     }
 
     private func saveFolder() { store.setFolder(article.id, folder: folderText) }
 
+    private var canHighlight: Bool {
+        !(article.isPDF && store.localDocumentURL(for: article) != nil) && !article.content.isEmpty
+    }
+
     private func syncArticleFields() {
         tagsText = article.tags.joined(separator: ", ")
         folderText = article.folder == "Unread" ? "" : article.folder
+        noteText = ""
     }
 }
 
@@ -113,10 +118,16 @@ private struct EditableNoteCard: View {
             TextField("Note", text: $draft, axis: .vertical)
                 .lineLimit(2...8)
                 .textFieldStyle(.plain)
+                .onSubmit { onSave(draft) }
+                .onDisappear {
+                    let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty, clean != note.text { onSave(clean) }
+                }
             HStack {
                 Text(note.createdAt, format: .dateTime.month(.abbreviated).day()).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button("Save") { onSave(draft) }.buttonStyle(.plain).controlSize(.small)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button(role: .destructive) { showingDeleteConfirmation = true } label: {
                     Label("Delete note", systemImage: "trash").labelStyle(.iconOnly)
                 }
@@ -156,6 +167,11 @@ private struct HighlightCard: View {
             TextField("Highlight note", text: $noteDraft, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
+                .onSubmit { onSaveNote(noteDraft) }
+                .onDisappear {
+                    let clean = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if clean != highlight.note { onSaveNote(clean) }
+                }
             HStack {
                 Text(highlight.createdAt, format: .dateTime.month(.abbreviated).day())
                     .font(.caption2).foregroundStyle(.secondary)

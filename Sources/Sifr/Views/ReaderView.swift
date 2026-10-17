@@ -18,12 +18,14 @@ struct ReaderView: View {
     @State private var speech = SpeechController()
     @State private var showSpeedReader = false
     @State private var showFind = false
+    @State private var findFocusID = 0
     @State private var findQuery = ""
     @State private var findRequestID = 0
     @State private var findBackwards = false
     @State private var findStatus: String?
     @State private var readerResetID = 0
     @State private var compactHeader = false
+    @State private var attemptedAutoRefresh: Set<Article.ID> = []
 
     private var theme: ReaderTheme { ReaderTheme.resolved(themeRaw) }
     private var typeface: ReaderTypeface { ReaderTypeface(rawValue: typefaceRaw) }
@@ -50,6 +52,7 @@ struct ReaderView: View {
                     ReaderFindBar(
                         query: $findQuery,
                         status: findStatus,
+                        focusID: findFocusID,
                         onPrevious: { requestFind(backwards: true) },
                         onNext: { requestFind(backwards: false) },
                         onClose: { showFind = false; findStatus = nil }
@@ -65,6 +68,7 @@ struct ReaderView: View {
                             initialProgress: article.readingProgress,
                             findQuery: findQuery,
                             findRequestID: findRequestID,
+                            findBackwards: findBackwards,
                             onProgress: { progress in
                                 store.setProgress(article.id, progress: progress)
                                 compactHeader = progress > 0.005
@@ -111,9 +115,17 @@ struct ReaderView: View {
                             foreground: NSColor(theme.foreground),
                             background: NSColor(theme.background),
                             direction: article.resolvedDirection,
+                            initialProgress: article.readingProgress,
+                            highlightTexts: article.highlights.map(\.text),
+                            highlightBackground: NSColor(theme.highlightBackground),
+                            highlightForeground: NSColor(theme.highlightForeground),
+                            findQuery: findQuery,
+                            findRequestID: findRequestID,
+                            findBackwards: findBackwards,
                             selectedText: $selectedText,
                             onScrollOffset: updateHeaderForScroll,
-                            onProgress: { progress in store.setProgress(article.id, progress: progress) }
+                            onProgress: { progress in store.setProgress(article.id, progress: progress) },
+                            onFindResult: { found in findStatus = found ? nil : "No match" }
                         )
                         .frame(maxWidth: columnWidth)
                         .frame(maxWidth: .infinity)
@@ -161,13 +173,16 @@ struct ReaderView: View {
                 SpeedReaderView(article: article) { progress in store.setProgress(article.id, progress: progress) }
             }
             .onChange(of: article.id) { _, _ in speech.stop(); selectedText = ""; compactHeader = false }
+            .onChange(of: compactInspector) { _, _ in showInspector = false }
+            .onChange(of: findQuery) { _, _ in findStatus = nil }
             .onDisappear { speech.stop() }
-            .onReceive(NotificationCenter.default.publisher(for: .sifrFindArticle)) { _ in showFind = true }
+            .onReceive(NotificationCenter.default.publisher(for: .sifrFindArticle)) { _ in showFind = true; findFocusID += 1 }
             .task(id: article.id) {
                 findQuery = ""
                 findStatus = nil
                 showFind = false
-                if article.readerHTML == nil, !article.requiresInteractiveSource {
+                if article.readerHTML == nil, !article.requiresInteractiveSource, !attemptedAutoRefresh.contains(article.id) {
+                    attemptedAutoRefresh.insert(article.id)
                     await store.refresh(article.id)
                 }
             }
@@ -197,7 +212,7 @@ struct ReaderView: View {
     private func requestFind(backwards: Bool) {
         let clean = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        findQuery = clean
+        if findQuery != clean { findQuery = clean }
         findBackwards = backwards
         findRequestID += 1
     }
@@ -225,7 +240,9 @@ private struct ReaderHeader: View {
                         .truncationMode(.tail)
                         .help(article.title)
                         .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .environment(\.layoutDirection, article.resolvedDirection == .rightToLeft ? .rightToLeft : .leftToRight)
+                        .layoutPriority(1)
                 } else {
                     Text(article.domain)
                         .font(.system(size: 12, weight: .medium))
@@ -347,6 +364,7 @@ private struct ReaderHeaderActions: View {
 private struct ReaderFindBar: View {
     @Binding var query: String
     let status: String?
+    let focusID: Int
     let onPrevious: () -> Void
     let onNext: () -> Void
     let onClose: () -> Void
@@ -368,6 +386,7 @@ private struct ReaderFindBar: View {
         .frame(minHeight: 40)
         .background(.bar)
         .onAppear { isFocused = true }
+        .onChange(of: focusID) { _, _ in isFocused = true }
     }
 }
 
