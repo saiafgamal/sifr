@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showAddArticle = false
     @State private var showInspector = false
     @State private var showAppearance = false
+    @State private var showEmptyTrash = false
     @State private var windowWidth: CGFloat = 1380
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("library.lastSection") private var lastSectionID = ""
@@ -50,6 +51,8 @@ struct ContentView: View {
             )
         }
     }
+
+    private var trashCount: Int { store.articles(in: .trash).count }
 
     private var visible: [Article] { store.articles(in: section, search: searchText) }
 
@@ -124,6 +127,15 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .sifrToggleArchive)) { _ in toggleArchive() }
         .onReceive(NotificationCenter.default.publisher(for: .sifrSelectNext)) { _ in selectAdjacent(offset: 1) }
         .onReceive(NotificationCenter.default.publisher(for: .sifrSelectPrevious)) { _ in selectAdjacent(offset: -1) }
+        .onReceive(NotificationCenter.default.publisher(for: .sifrEmptyTrash)) { _ in
+            if trashCount == 0 { store.statusMessage = "Trash is already empty" } else { showEmptyTrash = true }
+        }
+        .alert("Empty Trash?", isPresented: $showEmptyTrash) {
+            Button("Cancel", role: .cancel) {}
+            Button("Empty Trash", role: .destructive) { store.emptyTrash() }
+        } message: {
+            Text("\(trashCount == 1 ? "The article" : "All \(trashCount) articles") in Trash, with notes, highlights and local documents, will be removed from this Mac. This cannot be undone.")
+        }
     }
 
     var body: some View {

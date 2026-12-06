@@ -74,6 +74,9 @@ struct SifrCommands: Commands {
             Divider()
             Button("Export Library Backup…") { NotificationCenter.default.post(name: .sifrExportBackup, object: nil) }
             Button("Restore Library Backup…") { NotificationCenter.default.post(name: .sifrRestoreBackup, object: nil) }
+            Divider()
+            Button("Empty Trash…") { NotificationCenter.default.post(name: .sifrEmptyTrash, object: nil) }
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
         }
         CommandGroup(after: .textEditing) {
             Button("Search Library…") { NotificationCenter.default.post(name: .sifrSearchLibrary, object: nil) }

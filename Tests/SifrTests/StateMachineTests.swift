@@ -254,6 +254,25 @@ struct LibraryStoreStateTests {
         #expect(try Data(contentsOf: previous) == Data("[]".utf8), "the damaged file must not overwrite the good copy")
     }
 
+    @Test func emptyingTheTrashRemovesOnlyTrashedArticles() throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("library.json")
+        let csv = directory.appendingPathComponent("fixture.csv")
+        try "URL,Title,Selection,Folder,Timestamp,Tags\nhttps://example.com/keep,Keep,,Unread,1700000001,[]\nhttps://example.com/drop,Drop,,Archive,1700000000,[]\n"
+            .write(to: csv, atomically: true, encoding: .utf8)
+        let store = LibraryStore(fileURL: file)
+        _ = try store.importInstapaperCSV(at: csv)
+        let drop = try #require(store.articles.first(where: { $0.title == "Drop" })?.id)
+
+        store.delete(drop)
+        #expect(store.articles(in: .trash).map(\.title) == ["Drop"])
+        store.emptyTrash()
+
+        #expect(store.articles.map(\.title) == ["Keep"])
+        #expect(LibraryStore(fileURL: file).articles.map(\.title) == ["Keep"])
+    }
+
     @Test func browserSheetIsPresentedAndDismissedThroughTheStore() {
         let store = LibraryStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("sifr-\(UUID().uuidString).json"))
         let id = UUID()

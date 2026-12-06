@@ -14,6 +14,7 @@ extension Notification.Name {
     static let sifrToggleArchive = Notification.Name("sifr.toggleArchive")
     static let sifrSelectNext = Notification.Name("sifr.selectNext")
     static let sifrSelectPrevious = Notification.Name("sifr.selectPrevious")
+    static let sifrEmptyTrash = Notification.Name("sifr.emptyTrash")
     static let sifrIncomingSave = Notification.Name("sifr.incomingSave")
 }
 

@@ -5,8 +5,6 @@ struct SidebarView: View {
     @Binding var selection: LibrarySection
     let onAddArticle: () -> Void
 
-    @State private var showEmptyTrash = false
-
     private let librarySections: [LibrarySection] = [.inbox, .reading, .completed, .favorites, .all]
 
     var body: some View {
@@ -53,7 +51,7 @@ struct SidebarView: View {
                 navigationRow(for: .archive)
                 navigationRow(for: .trash)
                     .contextMenu {
-                        Button("Empty Trash…", role: .destructive) { showEmptyTrash = true }
+                        Button("Empty Trash…", role: .destructive) { NotificationCenter.default.post(name: .sifrEmptyTrash, object: nil) }
                             .disabled(store.articles(in: .trash).isEmpty)
                     }
             }
@@ -64,12 +62,6 @@ struct SidebarView: View {
         }
         .background(InterfaceStyle.sidebar)
         .navigationTitle("Sifr")
-        .alert("Empty Trash?", isPresented: $showEmptyTrash) {
-            Button("Cancel", role: .cancel) {}
-            Button("Empty Trash", role: .destructive) { store.emptyTrash() }
-        } message: {
-            Text("All \(store.articles(in: .trash).count) articles in Trash and their local documents will be removed from this Mac. This cannot be undone.")
-        }
     }
 
     private func navigationRow(for section: LibrarySection) -> some View {

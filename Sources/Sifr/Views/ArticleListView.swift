@@ -42,6 +42,9 @@ struct ArticleListView: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if section == .trash, trashCount > 0 { trashBar }
+        }
         .background(InterfaceStyle.content)
         .navigationTitle(isSearching ? "Search Results" : section.title)
         .alert("Permanently Delete Article?", isPresented: Binding(get: { pendingDeleteID != nil }, set: { if !$0 { pendingDeleteID = nil } }), presenting: pendingDeleteID) { id in
@@ -53,6 +56,27 @@ struct ArticleListView: View {
         } message: { id in
             Text("“\(store.article(id: id)?.title ?? "")” and its notes, highlights, and local document will be removed from this Mac. This cannot be undone.")
         }
+    }
+
+    private var trashCount: Int { store.articles(in: .trash).count }
+
+    private var trashBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("\(trashCount) \(trashCount == 1 ? "article" : "articles") in Trash")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button("Empty Trash…") { NotificationCenter.default.post(name: .sifrEmptyTrash, object: nil) }
+                    .controlSize(.small)
+                    .help("Permanently delete every article in Trash")
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            Divider()
+        }
+        .background(.bar)
     }
 
     private var emptyState: some View {
