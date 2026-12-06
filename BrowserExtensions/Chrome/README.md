@@ -13,7 +13,7 @@ Click the icon, use **Save page/link to Sifr** in the context menu, or press Con
 
 ## Ready-to-load package
 
-The repository includes [Save-to-Sifr-Chrome-0.2.0.zip](../../downloads/Save-to-Sifr-Chrome-0.2.0.zip). Unzip it before choosing Load unpacked. A ZIP is not a Chrome Web Store package or a signed CRX.
+The repository includes [Save-to-Sifr-Chrome-0.2.1.zip](../../downloads/Save-to-Sifr-Chrome-0.2.1.zip). Unzip it before choosing Load unpacked. A ZIP is not a Chrome Web Store package or a signed CRX.
 
 Build the same archive with:
 

@@ -4,8 +4,7 @@ import SwiftUI
 
 struct InteractiveSourceWebView: NSViewRepresentable {
     let url: URL
-    @Binding var isLoading: Bool
-    @Binding var errorMessage: String?
+    let onLoadEvent: (PageLoadEvent) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -89,17 +88,15 @@ struct InteractiveSourceWebView: NSViewRepresentable {
         func loadIfNeeded(_ webView: WKWebView) {
             guard requestedURL != parent.url else { return }
             requestedURL = parent.url
-            parent.errorMessage = nil
             webView.load(URLRequest(url: parent.url, timeoutInterval: 30))
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-            parent.isLoading = true
-            parent.errorMessage = nil
+            parent.onLoadEvent(.started)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
-            parent.isLoading = false
+            parent.onLoadEvent(.finished)
         }
 
         // A newer navigation replaced this one, or WebKit handed the response off; neither is a page failure.
@@ -116,14 +113,12 @@ struct InteractiveSourceWebView: NSViewRepresentable {
             withError error: Error
         ) {
             guard !Self.isInterruption(error) else { return }
-            parent.isLoading = false
-            parent.errorMessage = error.localizedDescription
+            parent.onLoadEvent(.failed(error.localizedDescription))
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
             guard !Self.isInterruption(error) else { return }
-            parent.isLoading = false
-            parent.errorMessage = error.localizedDescription
+            parent.onLoadEvent(.failed(error.localizedDescription))
         }
 
         func webView(

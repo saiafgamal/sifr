@@ -1,6 +1,6 @@
 # Contributing
 
-Use a Mac with an Xcode toolchain providing Swift 6.2 or later. Build with `./script/build_and_run.sh --build-only`, and run `swift test` before submitting a change.
+Use a Mac with an Xcode toolchain providing Swift 6.2 or later. Build with `./script/build_and_run.sh --build-only`, and run `./script/build_and_run.sh --test` before submitting a change. The parts of the app that move through fixed states are listed in [docs/state-machines.md](docs/state-machines.md); change those through their types.
 
 Keep changes focused, preserve native macOS behavior, and check Arabic RTL and English LTR reading when changing the reader. Saved annotations should update without reloading the document or shifting its scroll position. Verify theme and font changes in the rendered app.
 

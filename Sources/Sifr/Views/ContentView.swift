@@ -159,7 +159,7 @@ struct ContentView: View {
     }
 
     private var activeArticle: Article? {
-        guard let article = store.article(id: selectedArticleID), article.trashedAt == nil else { return nil }
+        guard let article = store.article(id: selectedArticleID), !article.isInTrash else { return nil }
         return article
     }
 
@@ -186,7 +186,7 @@ struct ContentView: View {
             default: section = restored
             }
         }
-        if let id = UUID(uuidString: lastArticleID), let article = store.article(id: id), article.trashedAt == nil {
+        if let id = UUID(uuidString: lastArticleID), let article = store.article(id: id), !article.isInTrash {
             selectedArticleID = id
         }
     }

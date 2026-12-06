@@ -6,16 +6,17 @@ import Observation
 @Observable
 final class LibraryStore {
     private(set) var articles: [Article] = []
-    private(set) var fetchingIDs: Set<Article.ID> = []
-    var isFetching: Bool { !fetchingIDs.isEmpty }
+    /// Download state per article; an article with no entry is `.idle`.
+    private(set) var downloads: [Article.ID: DownloadState] = [:]
     var statusMessage: String?
     var lastError: String?
-    var browserArticleID: Article.ID?
+    /// The article whose "Download Using Browser" sheet is open.
+    private(set) var browserArticleID: Article.ID?
+    private(set) var storage: LibraryStorageState = .healthy
 
     private let fileURL: URL
     private let extractor = ArticleExtractor()
-    private var loadFailed = false
-    private var recoveredFromBackup = false
+    private var autoDownloadAttempted: Set<Article.ID> = []
     private var persistTask: Task<Void, Never>?
 
     init(fileURL: URL? = nil) {
@@ -27,12 +28,12 @@ final class LibraryStore {
     }
 
     var tags: [String] {
-        dedupedCaseInsensitively(articles.filter { $0.trashedAt == nil }.flatMap(\.tags))
+        dedupedCaseInsensitively(articles.filter { !$0.isInTrash }.flatMap(\.tags))
     }
 
     var folders: [String] {
         let builtInFolders = ["", "unread", "archive", "starred", "liked"]
-        return dedupedCaseInsensitively(articles.filter { $0.trashedAt == nil }.map(\.folder).filter { !builtInFolders.contains($0.lowercased()) })
+        return dedupedCaseInsensitively(articles.filter { !$0.isInTrash }.map(\.folder).filter { !builtInFolders.contains($0.lowercased()) })
     }
 
     private func dedupedCaseInsensitively(_ values: [String]) -> [String] {
@@ -45,20 +46,9 @@ final class LibraryStore {
     func articles(in section: LibrarySection, search: String = "") -> [Article] {
         let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let sectionFiltered = articles.filter { article in
-            if article.trashedAt != nil { return section == .trash }
-            return switch section {
-            case .inbox: !article.isArchived && !article.isCompleted
-            case .reading: !article.isArchived && !article.isCompleted && article.readingProgress > 0
-            case .completed: article.isCompleted
-            case .favorites: article.isFavorite
-            case .archive: article.isArchived
-            case .trash: false
-            case .all: true
-            case .tag(let tag): article.tags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
-            case .folder(let folder): article.folder.caseInsensitiveCompare(folder) == .orderedSame
-            }
+            section.contains(article)
         }
-        let searchPool = search.isEmpty ? sectionFiltered : articles.filter { ($0.trashedAt != nil) == (section == .trash) }
+        let searchPool = search.isEmpty ? sectionFiltered : articles.filter { $0.isInTrash == (section == .trash) }
         let searched = search.isEmpty ? searchPool : searchPool.filter {
             $0.title.localizedCaseInsensitiveContains(search) ||
             $0.author.localizedCaseInsensitiveContains(search) ||
@@ -97,8 +87,8 @@ final class LibraryStore {
             if !tags.isEmpty {
                 setTags(existing.id, tags: existing.tags + tags)
             }
-            if existing.trashedAt != nil {
-                mutate(existing.id) { $0.trashedAt = nil; $0.savedAt = Date() }
+            if existing.isInTrash {
+                mutate(existing.id) { $0.apply(.restoreFromTrash); $0.savedAt = Date() }
                 statusMessage = "Restored from Trash"
             } else {
                 statusMessage = "Already in your library"
@@ -116,10 +106,31 @@ final class LibraryStore {
         return id
     }
 
+    func downloadState(for id: Article.ID) -> DownloadState { downloads[id] ?? .idle }
+
+    private func setDownload(_ state: DownloadState, for id: Article.ID) {
+        downloads[id] = state == .idle ? nil : state
+    }
+
+    /// The content the reader pane should show for an article.
+    func readerContent(for article: Article) -> ReaderContent {
+        .resolve(article: article, localDocument: localDocumentURL(for: article), download: downloadState(for: article.id))
+    }
+
+    func presentBrowserDownload(for id: Article.ID) { browserArticleID = id }
+    func dismissBrowserDownload() { browserArticleID = nil }
+
+    /// Downloads a reader copy the first time an article without one is
+    /// opened in this session. Later attempts are the reader's choice.
+    func downloadIfNeverTried(_ id: Article.ID) async {
+        guard let article = article(id: id), article.readerHTML == nil, !article.requiresInteractiveSource,
+              autoDownloadAttempted.insert(id).inserted else { return }
+        await refresh(id)
+    }
+
     func refresh(_ id: Article.ID) async {
-        guard let article = article(id: id), !fetchingIDs.contains(id) else { return }
-        fetchingIDs.insert(id)
-        defer { fetchingIDs.remove(id) }
+        guard let article = article(id: id), downloadState(for: id) != .downloading else { return }
+        setDownload(.downloading, for: id)
         do {
             let result = try await extractor.extract(from: article.url)
             let finalKey = duplicateKey(result.finalURL)
@@ -137,14 +148,17 @@ final class LibraryStore {
                     updated.localDocumentName = saveDocument(data, id: id, fileExtension: fileExtension)
                 }
             }
+            setDownload(.idle, for: id)
             statusMessage = "Saved for offline reading"
         } catch ArticleExtractionError.browserVerificationRequired {
-            browserArticleID = id
+            setDownload(.needsBrowser, for: id)
+            presentBrowserDownload(for: id)
         } catch is CancellationError {
-            return
+            setDownload(.idle, for: id)
         } catch let error as URLError where error.code == .cancelled {
-            return
+            setDownload(.idle, for: id)
         } catch {
+            setDownload(.failed(error.localizedDescription), for: id)
             lastError = error.localizedDescription
         }
     }
@@ -160,8 +174,9 @@ final class LibraryStore {
             updated.sourceHTML = ""
             updated.readerHTML = result.readerHTML
         }
+        setDownload(.idle, for: id)
         statusMessage = "Saved for offline reading"
-        browserArticleID = nil
+        dismissBrowserDownload()
     }
 
     @discardableResult
@@ -199,22 +214,17 @@ final class LibraryStore {
         return added
     }
 
-    func toggleFavorite(_ id: Article.ID) { mutate(id) { $0.isFavorite.toggle() } }
-    func toggleArchive(_ id: Article.ID) { mutate(id) { $0.isArchived.toggle() } }
+    func toggleFavorite(_ id: Article.ID) { mutate(id) { $0.apply(.toggleFavorite) } }
+    func toggleArchive(_ id: Article.ID) { mutate(id) { $0.apply(.toggleArchive) } }
     func markCompleted(_ id: Article.ID, completed: Bool) {
-        mutate(id) {
-            $0.completedAt = completed ? Date() : nil
-            if completed { $0.readingProgress = 1 }
-            else if $0.readingProgress >= 1 { $0.readingProgress = 0 }
-            if UserDefaults.standard.bool(forKey: "reader.autoArchiveCompleted") { $0.isArchived = completed }
-        }
+        let autoArchive = UserDefaults.standard.bool(forKey: "reader.autoArchiveCompleted")
+        mutate(id) { $0.apply(completed ? .markCompleted(autoArchive: autoArchive) : .markUnread(autoArchive: autoArchive)) }
     }
     func setProgress(_ id: Article.ID, progress: Double) {
         let clamped = min(max(progress, 0), 1)
         guard let index = articles.firstIndex(where: { $0.id == id }) else { return }
         if abs(articles[index].readingProgress - clamped) < 0.01 { return }
-        articles[index].readingProgress = clamped
-        articles[index].lastReadAt = Date()
+        articles[index].apply(.read(progress: clamped))
         articles[index].normalize()
         schedulePersist()
     }
@@ -254,29 +264,31 @@ final class LibraryStore {
             article.highlights[index].note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
-    func delete(_ id: Article.ID) { mutate(id) { $0.trashedAt = Date() } }
-    func restoreFromTrash(_ id: Article.ID) { mutate(id) { $0.trashedAt = nil } }
+    func delete(_ id: Article.ID) { mutate(id) { $0.apply(.moveToTrash) } }
+    func restoreFromTrash(_ id: Article.ID) { mutate(id) { $0.apply(.restoreFromTrash) } }
     func permanentlyDelete(_ id: Article.ID) {
         if let name = article(id: id)?.localDocumentName {
             try? FileManager.default.removeItem(at: assetsDirectory.appendingPathComponent(name))
         }
         articles.removeAll { $0.id == id }
+        setDownload(.idle, for: id)
         persist()
         statusMessage = "Article permanently deleted"
     }
     func emptyTrash() {
-        let trashed = articles.filter { $0.trashedAt != nil }
+        let trashed = articles.filter(\.isInTrash)
         guard !trashed.isEmpty else { return }
         for name in trashed.compactMap(\.localDocumentName) {
             try? FileManager.default.removeItem(at: assetsDirectory.appendingPathComponent(name))
         }
-        articles.removeAll { $0.trashedAt != nil }
+        articles.removeAll(where: \.isInTrash)
+        for article in trashed { setDownload(.idle, for: article.id) }
         persist()
         statusMessage = "Emptied Trash (\(trashed.count) article\(trashed.count == 1 ? "" : "s"))"
     }
 
     func exportBackup(to url: URL) throws {
-        guard !loadFailed else { throw LibraryExportError.libraryUnreadable }
+        guard storage != .unreadable else { throw LibraryExportError.libraryUnreadable }
         flushPendingPersist()
         let data = try encoder.encode(articles)
         if url.pathExtension.lowercased() == "sifrbackup" {
@@ -314,8 +326,7 @@ final class LibraryStore {
             throw LibraryRestoreError.duplicateURLs(duplicateCount)
         }
         articles = restored
-        loadFailed = false
-        recoveredFromBackup = true
+        storage = .recovered
         if isPackage {
             let packagedAssets = url.appendingPathComponent("Assets", isDirectory: true)
             if FileManager.default.fileExists(atPath: packagedAssets.path) {
@@ -364,11 +375,11 @@ final class LibraryStore {
                let recovered = try? decoder.decode([Article].self, from: backupData) {
                 articles = recovered
                 for index in articles.indices { articles[index].normalize() }
-                recoveredFromBackup = true
+                storage = .recovered
                 lastError = "The library file was damaged. Sifr recovered the previous local version."
                 statusMessage = "Recovered library backup"
             } else {
-                loadFailed = true
+                storage = .unreadable
                 lastError = "The library could not be opened, so Sifr left it untouched. Restore a backup before making changes."
             }
         }
@@ -377,18 +388,18 @@ final class LibraryStore {
     private func persist() {
         persistTask?.cancel()
         persistTask = nil
-        guard !loadFailed else {
+        guard storage != .unreadable else {
             lastError = "Sifr did not overwrite the unreadable library. Restore a valid backup first."
             return
         }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: fileURL.path), !recoveredFromBackup {
+            if FileManager.default.fileExists(atPath: fileURL.path), storage == .healthy {
                 _ = try? FileManager.default.removeItem(at: backupFileURL)
                 try FileManager.default.copyItem(at: fileURL, to: backupFileURL)
             }
             try encoder.encode(articles).write(to: fileURL, options: .atomic)
-            recoveredFromBackup = false
+            storage = .healthy
         } catch {
             lastError = "Could not save the library: \(error.localizedDescription)"
         }

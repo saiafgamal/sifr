@@ -8,7 +8,7 @@ struct BrowserArticleDownloadSheet: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(isPresented: Binding(
             get: { isPresentationAllowed && store.browserArticleID != nil },
-            set: { if !$0 { store.browserArticleID = nil } }
+            set: { if !$0 { store.dismissBrowserDownload() } }
         )) {
             if let article = store.article(id: store.browserArticleID) {
                 BrowserArticleDownloadView(article: article, store: store)
@@ -20,9 +20,7 @@ struct BrowserArticleDownloadSheet: ViewModifier {
 struct BrowserArticleDownloadView: View {
     let article: Article
     let store: LibraryStore
-    @State private var isLoading = true
-    @State private var isSaving = false
-    @State private var error: String?
+    @State private var capture = BrowserCapture()
     @State private var captureRequest = 0
     @State private var reloadID = 0
     @State private var displayedURL = ""
@@ -38,26 +36,28 @@ struct BrowserArticleDownloadView: View {
                         .font(.caption).lineLimit(1).textSelection(.enabled)
                 }
                 Spacer()
-                if isLoading || isSaving { ProgressView().controlSize(.small) }
-                Button("Reload") { error = nil; reloadID += 1 }
-                    .disabled(isSaving)
-                Button("Done") { store.browserArticleID = nil }
-                    .disabled(isSaving)
+                if capture.showsActivity { ProgressView().controlSize(.small) }
+                Button("Reload") { capture.reload(); reloadID += 1 }
+                    .disabled(!capture.canLeave)
+                Button("Done") { store.dismissBrowserDownload() }
+                    .disabled(!capture.canLeave)
             }.padding(16)
             Divider()
-            if let error {
+            if let error = capture.error {
                 Text(error).font(.callout).foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             ArticleCaptureWebView(
-                url: article.url, captureRequest: captureRequest,
-                isLoading: $isLoading, displayedURL: $displayedURL, error: $error
+                url: article.url, captureRequest: captureRequest, displayedURL: $displayedURL,
+                onLoadEvent: { capture.page($0) },
+                onCaptureFailed: { capture.captureFailed($0) }
             ) { html, loadedURL in
-                isSaving = true
+                capture.saveStarted()
                 Task {
-                    defer { isSaving = false }
-                    do { try await store.saveBrowserArticle(article.id, html: html, loadedURL: loadedURL) }
-                    catch { self.error = error.localizedDescription }
+                    do {
+                        try await store.saveBrowserArticle(article.id, html: html, loadedURL: loadedURL)
+                        capture.saveFinished()
+                    } catch { capture.saveFinished(error: error.localizedDescription) }
                 }
             }
             .id(reloadID)
@@ -66,9 +66,9 @@ struct BrowserArticleDownloadView: View {
                 Text("Only the loaded page is saved locally. Verification is not bypassed.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Save Loaded Article") { error = nil; captureRequest += 1 }
+                Button("Save Loaded Article") { if capture.requestCapture() { captureRequest += 1 } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(isLoading || isSaving)
+                    .disabled(!capture.canCapture)
             }.padding(16)
         }
         .frame(minWidth: 850, idealWidth: 1050, minHeight: 600, idealHeight: 740)
@@ -78,9 +78,9 @@ struct BrowserArticleDownloadView: View {
 private struct ArticleCaptureWebView: NSViewRepresentable {
     let url: URL
     let captureRequest: Int
-    @Binding var isLoading: Bool
     @Binding var displayedURL: String
-    @Binding var error: String?
+    let onLoadEvent: (PageLoadEvent) -> Void
+    let onCaptureFailed: (String) -> Void
     let onCapture: (String, URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -110,7 +110,7 @@ private struct ArticleCaptureWebView: NSViewRepresentable {
                     throw ArticleExtractionError.emptyPage
                 }
                 onCapture(html, loadedURL)
-            } catch { self.error = error.localizedDescription }
+            } catch { onCaptureFailed(error.localizedDescription) }
         }
     }
 
@@ -127,11 +127,11 @@ private struct ArticleCaptureWebView: NSViewRepresentable {
             self.lastCapture = parent.captureRequest
         }
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-            parent.isLoading = true
+            parent.onLoadEvent(.started)
             parent.displayedURL = webView.url?.absoluteString ?? parent.url.absoluteString
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
-            parent.isLoading = false
+            parent.onLoadEvent(.finished)
             parent.displayedURL = webView.url?.absoluteString ?? parent.url.absoluteString
         }
         private static func isInterruption(_ error: Error) -> Bool {
@@ -141,13 +141,11 @@ private struct ArticleCaptureWebView: NSViewRepresentable {
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
             guard !Self.isInterruption(error) else { return }
-            parent.isLoading = false
-            parent.error = error.localizedDescription
+            parent.onLoadEvent(.failed(error.localizedDescription))
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
             guard !Self.isInterruption(error) else { return }
-            parent.isLoading = false
-            parent.error = error.localizedDescription
+            parent.onLoadEvent(.failed(error.localizedDescription))
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {

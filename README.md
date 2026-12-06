@@ -85,7 +85,7 @@ The local build is ad-hoc signed for development. This repository does not curre
 The **Save to Sifr** extension saves the active page or a right-clicked link to the app. Use the toolbar button, context menu, or **Control-Shift-S** on macOS.
 
 1. Build and install the app using the command above.
-2. Download and unzip [Save to Sifr for Chrome 0.2.0](downloads/Save-to-Sifr-Chrome-0.2.0.zip), or use the source folder [BrowserExtensions/Chrome](BrowserExtensions/Chrome).
+2. Download and unzip [Save to Sifr for Chrome 0.2.1](downloads/Save-to-Sifr-Chrome-0.2.1.zip), or use the source folder [BrowserExtensions/Chrome](BrowserExtensions/Chrome).
 3. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
 4. Pin **Save to Sifr** to the Chrome toolbar.
 

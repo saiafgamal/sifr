@@ -23,7 +23,7 @@ struct ArticleListView: View {
                     ArticleRow(article: article, searchTerm: searchText.trimmingCharacters(in: .whitespacesAndNewlines))
                         .tag(article.id)
                         .contextMenu {
-                            if article.trashedAt != nil {
+                            if article.isInTrash {
                                 Button("Restore to Library") { store.restoreFromTrash(article.id) }
                                 Divider()
                                 Button("Delete Permanently…", role: .destructive) { pendingDeleteID = article.id }
@@ -123,7 +123,7 @@ private struct ArticleRow: View {
         if article.isFavorite { details.append("Favorite") }
         if article.isCompleted { details.append("Completed") }
         else { details.append(progressLabel ?? "Unread") }
-        if article.trashedAt != nil { details.append("In Trash") }
+        if article.isInTrash { details.append("In Trash") }
         else if article.isArchived { details.append("Archived") }
         if let matchHint { details.append("Matches \(matchHint)") }
         return details.joined(separator: ", ")

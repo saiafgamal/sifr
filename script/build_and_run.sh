@@ -54,7 +54,14 @@ fi
 
 cd "$ROOT_DIR"
 if [[ "$MODE" == "--test" || "$MODE" == "test" ]]; then
-  exec xcrun swift test
+  # Without Xcode the build only sometimes finds the Swift Testing macro
+  # plugin on its own, so name its directory whenever the toolchain has one.
+  TEST_FLAGS=()
+  TESTING_PLUGINS="$(dirname "$(xcrun --find swiftc)")/../lib/swift/host/plugins/testing"
+  if [[ -d "$TESTING_PLUGINS" ]]; then
+    TEST_FLAGS=(-Xswiftc -plugin-path -Xswiftc "$TESTING_PLUGINS")
+  fi
+  exec xcrun swift test ${TEST_FLAGS[@]+"${TEST_FLAGS[@]}"}
 fi
 xcrun swift build
 BUILD_BINARY="$(xcrun swift build --show-bin-path)/$APP_NAME"

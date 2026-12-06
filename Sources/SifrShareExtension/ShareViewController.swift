@@ -7,7 +7,22 @@ final class SifrShareViewController: NSViewController {
     private let logger = Logger(subsystem: "org.sifrapp.Sifr.ShareExtension", category: "intake")
     private let statusLabel = NSTextField(labelWithString: "Saving to Sifr…")
     private let progress = NSProgressIndicator()
-    private var hasStarted = false
+
+    /// One share request, start to finish:
+    ///
+    ///     waiting ─▶ readingItem ─▶ openingApp ─▶ finished
+    ///                     └────────────┴────────▶ failed (shown, then cancelled)
+    private enum Phase: Equatable {
+        case waiting
+        case readingItem
+        case openingApp
+        case finished
+        case failed(String)
+    }
+
+    private var phase = Phase.waiting {
+        didSet { if phase != oldValue { enter(phase) } }
+    }
 
     override func loadView() {
         let container = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 340, height: 118))
@@ -50,8 +65,8 @@ final class SifrShareViewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        guard !hasStarted else { return }
-        hasStarted = true
+        guard phase == .waiting else { return }
+        phase = .readingItem
         saveFirstSupportedItem()
     }
 
@@ -75,6 +90,7 @@ final class SifrShareViewController: NSViewController {
         provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { [weak self] item, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.phase == .readingItem else { return }
                 if let error {
                     self.fail(error.localizedDescription)
                     return
@@ -85,10 +101,12 @@ final class SifrShareViewController: NSViewController {
                     self.fail("This item does not contain a usable web link.")
                     return
                 }
+                self.phase = .openingApp
                 self.extensionContext?.open(deepLink) { opened in
                     DispatchQueue.main.async {
+                        guard self.phase == .openingApp else { return }
                         if opened {
-                            self.extensionContext?.completeRequest(returningItems: nil)
+                            self.phase = .finished
                         } else {
                             self.fail("Sifr could not be opened.")
                         }
@@ -131,12 +149,24 @@ final class SifrShareViewController: NSViewController {
     }
 
     private func fail(_ message: String) {
-        statusLabel.stringValue = message
-        statusLabel.textColor = .systemRed
-        progress.stopAnimation(nil)
-        progress.isHidden = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.extensionContext?.cancelRequest(withError: ShareError(message: message))
+        phase = .failed(message)
+    }
+
+    /// Everything a phase shows or does on entry.
+    private func enter(_ phase: Phase) {
+        switch phase {
+        case .waiting, .readingItem, .openingApp:
+            break
+        case .finished:
+            extensionContext?.completeRequest(returningItems: nil)
+        case .failed(let message):
+            statusLabel.stringValue = message
+            statusLabel.textColor = .systemRed
+            progress.stopAnimation(nil)
+            progress.isHidden = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.extensionContext?.cancelRequest(withError: ShareError(message: message))
+            }
         }
     }
 }

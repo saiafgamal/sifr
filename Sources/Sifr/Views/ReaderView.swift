@@ -17,21 +17,19 @@ struct ReaderView: View {
     @State private var selectedText = ""
     @State private var speech = SpeechController()
     @State private var showSpeedReader = false
-    @State private var showFind = false
-    @State private var findFocusID = 0
-    @State private var findQuery = ""
-    @State private var findRequestID = 0
-    @State private var findBackwards = false
-    @State private var findStatus: String?
+    @State private var find = ReaderFind()
     @State private var readerResetID = 0
     @State private var compactHeader = false
-    @State private var attemptedAutoRefresh: Set<Article.ID> = []
 
     private var theme: ReaderTheme { ReaderTheme.resolved(themeRaw) }
     private var typeface: ReaderTypeface { ReaderTypeface(rawValue: typefaceRaw) }
+    private var inspector: InspectorPresentation {
+        InspectorPresentation(isRequested: showInspector, isCompact: compactInspector)
+    }
 
     var body: some View {
         if let article = store.article(id: articleID) {
+            let content = store.readerContent(for: article)
             VStack(spacing: 0) {
                 ReaderHeader(
                     article: article,
@@ -41,50 +39,51 @@ struct ReaderView: View {
                     isSpeaking: speech.isSpeaking,
                     onSpeak: { speech.toggle(text: article.content, language: article.speechLanguage, rate: Float(speechRate)) },
                     onSpeedRead: { showSpeedReader = true },
-                    onFind: { showFind.toggle() },
+                    onFind: { find.toggle() },
                     onRestart: {
                         store.setProgress(article.id, progress: 0)
                         compactHeader = false
                         readerResetID += 1
                     }
                 )
-                if showFind {
+                if find.isOpen {
                     ReaderFindBar(
-                        query: $findQuery,
-                        status: findStatus,
-                        focusID: findFocusID,
-                        onPrevious: { requestFind(backwards: true) },
-                        onNext: { requestFind(backwards: false) },
-                        onClose: { showFind = false; findStatus = nil }
+                        query: $find.query,
+                        status: find.status,
+                        focusID: find.focusID,
+                        onPrevious: { find.search(backwards: true) },
+                        onNext: { find.search(backwards: false) },
+                        onClose: { find.close() }
                     )
                 }
                 Divider().opacity(0.6)
                 ZStack {
                     Color.clear
-                    if let documentURL = store.localDocumentURL(for: article), article.isPDF {
+                    switch content {
+                    case .pdf(let documentURL):
                         PDFReaderView(
                             url: documentURL,
                             background: NSColor(theme.background),
                             initialProgress: article.readingProgress,
-                            findQuery: findQuery,
-                            findRequestID: findRequestID,
-                            findBackwards: findBackwards,
+                            findQuery: find.query,
+                            findRequestID: find.requestID,
+                            findBackwards: find.backwards,
                             onProgress: { progress in
                                 store.setProgress(article.id, progress: progress)
                                 compactHeader = progress > 0.005
                             },
-                            onFindResult: { found in findStatus = found ? nil : "No match" }
+                            onFindResult: { found in find.report(found: found) }
                         )
                         .frame(maxWidth: columnWidth)
                         .frame(maxWidth: .infinity)
                         .id(readerResetID)
-                    } else if article.requiresInteractiveSource {
+                    case .interactiveSource:
                         FacebookSourceView(article: article)
-                    } else if article.content.isEmpty {
-                        EmptyReaderView(article: article, store: store)
+                    case .missing(let download):
+                        EmptyReaderView(article: article, store: store, download: download)
                         .foregroundStyle(theme.foreground)
                         .tint(theme.foreground)
-                    } else if let readerHTML = article.readerHTML, !readerHTML.isEmpty {
+                    case .structured(let readerHTML):
                         StructuredReaderWebView(
                             bodyHTML: readerHTML,
                             baseURL: article.url,
@@ -95,18 +94,18 @@ struct ReaderView: View {
                             direction: article.resolvedDirection,
                             initialProgress: article.readingProgress,
                             highlightTexts: article.highlights.map(\.text),
-                            findQuery: findQuery,
-                            findRequestID: findRequestID,
-                            findBackwards: findBackwards,
+                            findQuery: find.query,
+                            findRequestID: find.requestID,
+                            findBackwards: find.backwards,
                             selectedText: $selectedText,
                             onScrollOffset: updateHeaderForScroll,
                             onProgress: { progress in store.setProgress(article.id, progress: progress) },
-                            onFindResult: { found in findStatus = found ? nil : "No match" }
+                            onFindResult: { found in find.report(found: found) }
                         )
                         .frame(maxWidth: columnWidth)
                         .frame(maxWidth: .infinity)
                         .id(readerResetID)
-                    } else {
+                    case .plainText:
                         ReaderTextView(
                             text: article.content,
                             fontSize: fontSize,
@@ -119,13 +118,13 @@ struct ReaderView: View {
                             highlightTexts: article.highlights.map(\.text),
                             highlightBackground: NSColor(theme.highlightBackground),
                             highlightForeground: NSColor(theme.highlightForeground),
-                            findQuery: findQuery,
-                            findRequestID: findRequestID,
-                            findBackwards: findBackwards,
+                            findQuery: find.query,
+                            findRequestID: find.requestID,
+                            findBackwards: find.backwards,
                             selectedText: $selectedText,
                             onScrollOffset: updateHeaderForScroll,
                             onProgress: { progress in store.setProgress(article.id, progress: progress) },
-                            onFindResult: { found in findStatus = found ? nil : "No match" }
+                            onFindResult: { found in find.report(found: found) }
                         )
                         .frame(maxWidth: columnWidth)
                         .frame(maxWidth: .infinity)
@@ -147,14 +146,14 @@ struct ReaderView: View {
             }
             .background { ReaderBackground(theme: theme) }
             .inspector(isPresented: Binding(
-                get: { showInspector && !compactInspector },
+                get: { inspector == .sidebar },
                 set: { if !compactInspector { showInspector = $0 } }
             )) {
                 ArticleInspectorView(article: article, store: store)
                     .inspectorColumnWidth(min: 260, ideal: 310, max: 400)
             }
             .sheet(isPresented: Binding(
-                get: { showInspector && compactInspector },
+                get: { inspector == .sheet },
                 set: { if compactInspector { showInspector = $0 } }
             )) {
                 VStack(spacing: 0) {
@@ -174,20 +173,15 @@ struct ReaderView: View {
             }
             .onChange(of: article.id) { _, _ in speech.stop(); selectedText = ""; compactHeader = false }
             .onChange(of: compactInspector) { _, _ in showInspector = false }
-            .onChange(of: findQuery) { _, _ in findStatus = nil }
             .onDisappear { speech.stop() }
-            .onReceive(NotificationCenter.default.publisher(for: .sifrFindArticle)) { _ in showFind = true; findFocusID += 1 }
+            .onReceive(NotificationCenter.default.publisher(for: .sifrFindArticle)) { _ in find.open() }
             .task(id: article.id) {
-                findQuery = ""
-                findStatus = nil
-                showFind = false
-                if article.readerHTML == nil, !article.requiresInteractiveSource, !attemptedAutoRefresh.contains(article.id) {
-                    attemptedAutoRefresh.insert(article.id)
-                    await store.refresh(article.id)
-                }
+                find.reset()
+                await store.downloadIfNeverTried(article.id)
             }
             .overlay(alignment: .topTrailing) {
-                if store.isFetching {
+                // An article with no copy yet shows its own progress in the pane.
+                if store.downloadState(for: article.id) == .downloading, content != .missing(.downloading) {
                     ProgressView()
                         .controlSize(.small)
                         .padding(10)
@@ -207,14 +201,6 @@ struct ReaderView: View {
     private func updateHeaderForScroll(_ offset: Double) {
         if !compactHeader && offset > 120 { compactHeader = true }
         else if compactHeader && offset < 24 { compactHeader = false }
-    }
-
-    private func requestFind(backwards: Bool) {
-        let clean = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        if findQuery != clean { findQuery = clean }
-        findBackwards = backwards
-        findRequestID += 1
     }
 }
 
@@ -301,7 +287,7 @@ private struct ReaderHeaderActions: View {
                     .buttonStyle(ReaderButtonStyle(theme: theme, compact: true))
                     .help("Stop reading aloud")
             }
-            if article.trashedAt != nil {
+            if article.isInTrash {
                 Button("Restore", systemImage: "arrow.uturn.backward") { store.restoreFromTrash(article.id) }
                     .buttonStyle(ReaderButtonStyle(theme: theme))
             } else {
@@ -321,7 +307,7 @@ private struct ReaderHeaderActions: View {
                 .fixedSize()
             }
             Menu {
-                if article.trashedAt != nil {
+                if article.isInTrash {
                     Button("Restore to Library") { store.restoreFromTrash(article.id) }
                     Button("Open Original") { NSWorkspace.shared.open(article.url) }
                     Divider()
@@ -340,7 +326,7 @@ private struct ReaderHeaderActions: View {
                     Divider()
                     Button(article.isArchived ? "Move to Library" : "Archive") { store.toggleArchive(article.id) }
                     Button("Refresh Reader Copy") { Task { await store.refresh(article.id) } }
-                    Button("Download Using Browser…") { store.browserArticleID = article.id }
+                    Button("Download Using Browser…") { store.presentBrowserDownload(for: article.id) }
                     Button("Restart from Beginning") { onRestart() }
                     Divider()
                     Button("Move to Trash", role: .destructive) { store.delete(article.id) }
@@ -393,20 +379,48 @@ private struct ReaderFindBar: View {
 private struct EmptyReaderView: View {
     let article: Article
     let store: LibraryStore
+    let download: DownloadState
 
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.charcoal.rawValue
     private var theme: ReaderTheme { ReaderTheme.resolved(themeRaw) }
 
     var body: some View {
+        switch download {
+        case .downloading:
+            ContentUnavailableView {
+                Label("Downloading Reader Copy", systemImage: "arrow.down.doc")
+            } description: {
+                Text("The link is safe in your library. The article will appear here when it is ready.")
+            } actions: {
+                ProgressView().controlSize(.small)
+            }
+        case .idle:
+            unavailable(
+                title: "Reader Copy Not Downloaded",
+                description: article.excerpt.isEmpty ? "The link is safe in your library. Try downloading it again." : article.excerpt,
+                prefersBrowser: false
+            )
+        case .needsBrowser:
+            unavailable(
+                title: "This Site Needs a Browser Check",
+                description: "The link is safe in your library. Open it in the built-in browser, complete the site's check, then save the loaded article.",
+                prefersBrowser: true
+            )
+        case .failed(let message):
+            unavailable(title: "Reader Copy Could Not Be Downloaded", description: message, prefersBrowser: false)
+        }
+    }
+
+    private func unavailable(title: String, description: String, prefersBrowser: Bool) -> some View {
         ContentUnavailableView {
-            Label("Reader Copy Not Downloaded", systemImage: "arrow.down.doc")
+            Label(title, systemImage: "arrow.down.doc")
         } description: {
-            Text(article.excerpt.isEmpty ? "The link is safe in your library. Try downloading it again." : article.excerpt)
+            Text(description)
         } actions: {
-            Button("Download Reader Copy") { Task { await store.refresh(article.id) } }
-                .buttonStyle(ReaderButtonStyle(theme: theme, emphasis: .prominent))
-            Button("Download Using Browser…") { store.browserArticleID = article.id }
-                .buttonStyle(ReaderButtonStyle(theme: theme))
+            Button(download == .idle ? "Download Reader Copy" : "Try Again") { Task { await store.refresh(article.id) } }
+                .buttonStyle(ReaderButtonStyle(theme: theme, emphasis: prefersBrowser ? .secondary : .prominent))
+            Button("Download Using Browser…") { store.presentBrowserDownload(for: article.id) }
+                .buttonStyle(ReaderButtonStyle(theme: theme, emphasis: prefersBrowser ? .prominent : .secondary))
             Button("Open Original") { NSWorkspace.shared.open(article.url) }
                 .buttonStyle(ReaderButtonStyle(theme: theme))
         }
@@ -415,9 +429,13 @@ private struct EmptyReaderView: View {
 
 private struct FacebookSourceView: View {
     let article: Article
-    @State private var isLoading = true
-    @State private var errorMessage: String?
+    @State private var load = PageLoad.loading
     @State private var reloadID = 0
+
+    private func reload() {
+        load.retry()
+        reloadID += 1
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -431,8 +449,8 @@ private struct FacebookSourceView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if isLoading { ProgressView().controlSize(.small) }
-                Button("Reload", systemImage: "arrow.clockwise") { reloadID += 1 }
+                if load == .loading { ProgressView().controlSize(.small) }
+                Button("Reload", systemImage: "arrow.clockwise", action: reload)
                 Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(article.url) }
                     .buttonStyle(.borderedProminent)
             }
@@ -440,22 +458,18 @@ private struct FacebookSourceView: View {
             .frame(minHeight: 58)
             .background(.bar)
 
-            if let errorMessage {
+            if case .failed(let message) = load {
                 ContentUnavailableView {
                     Label("Facebook Could Not Load", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(errorMessage)
+                    Text(message)
                 } actions: {
-                    Button("Try Again") { reloadID += 1 }
+                    Button("Try Again", action: reload)
                     Button("Open in Browser") { NSWorkspace.shared.open(article.url) }
                 }
             } else {
-                InteractiveSourceWebView(
-                    url: article.url,
-                    isLoading: $isLoading,
-                    errorMessage: $errorMessage
-                )
-                .id(reloadID)
+                InteractiveSourceWebView(url: article.url) { load.handle($0) }
+                    .id(reloadID)
             }
         }
     }
