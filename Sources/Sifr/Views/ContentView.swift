@@ -87,7 +87,7 @@ struct ContentView: View {
         }
     }
 
-    private var commandLayer: some View {
+    private var chromeLayer: some View {
         navigationLayer
         .toolbar {
             ToolbarItemGroup {
@@ -105,6 +105,12 @@ struct ContentView: View {
                 section = .all
             }
         }
+    }
+
+    // Kept apart from the toolbar and sheet so each modifier chain stays
+    // small enough for the type checker.
+    private var commandLayer: some View {
+        chromeLayer
         .onReceive(NotificationCenter.default.publisher(for: .sifrAddArticle)) { _ in if store.browserArticleID == nil { showAddArticle = true } }
         .onReceive(NotificationCenter.default.publisher(for: .sifrSearchLibrary)) { _ in searchPresented = true }
         .onReceive(NotificationCenter.default.publisher(for: .sifrImport)) { _ in importExport() }

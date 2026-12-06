@@ -23,11 +23,39 @@ SHARE_CONTENTS="$SHARE_APPEX/Contents"
 APP_BINARY="$APP_MACOS/$APP_NAME"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 
-if [[ "$MODE" != "--build-only" && "$MODE" != "build-only" ]]; then
+if [[ "$MODE" != "--build-only" && "$MODE" != "build-only" && "$MODE" != "--test" && "$MODE" != "test" ]]; then
   pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 fi
 
+# Newer macOS SDKs declare SwiftUI's property wrappers as macros whose plugin
+# ships only with Xcode. When the toolchain cannot compile SwiftUI state
+# against the default SDK (the Command Line Tools alone), build against the
+# newest installed SDK it can.
+sdk_compiles_swiftui() {
+  printf 'import SwiftUI\nstruct Probe: View { @State private var on = false; var body: some View { Toggle("", isOn: $on) } }\n' \
+    | xcrun swiftc -typecheck -sdk "$1" -target "$(uname -m)-apple-macos$MIN_SYSTEM_VERSION" - >/dev/null 2>&1
+}
+if [[ -z "${SDKROOT:-}" ]]; then
+  DEFAULT_SDK="$(cd "$(xcrun --sdk macosx --show-sdk-path)" && pwd -P)"
+  if ! sdk_compiles_swiftui "$DEFAULT_SDK"; then
+    FALLBACK_SDK=""
+    while IFS= read -r candidate; do
+      [[ -L "$candidate" || "$candidate" == "$DEFAULT_SDK" ]] && continue
+      if sdk_compiles_swiftui "$candidate"; then FALLBACK_SDK="$candidate"; break; fi
+    done < <(ls -d "$(dirname "$DEFAULT_SDK")"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV)
+    if [[ -z "$FALLBACK_SDK" ]]; then
+      echo "This toolchain cannot compile SwiftUI against $DEFAULT_SDK. Its macro plugin ships only with Xcode: install Xcode, or an older macOS SDK." >&2
+      exit 1
+    fi
+    echo "Using $FALLBACK_SDK: this toolchain cannot compile SwiftUI against $DEFAULT_SDK"
+    export SDKROOT="$FALLBACK_SDK"
+  fi
+fi
+
 cd "$ROOT_DIR"
+if [[ "$MODE" == "--test" || "$MODE" == "test" ]]; then
+  exec xcrun swift test
+fi
 xcrun swift build
 BUILD_BINARY="$(xcrun swift build --show-bin-path)/$APP_NAME"
 HOST_BINARY="$(xcrun swift build --show-bin-path)/SifrNativeHost"
@@ -125,5 +153,5 @@ HOST_MANIFEST
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$APP_NAME.app"
     /usr/bin/open -n "/Applications/$APP_NAME.app"
     ;;
-  *) echo "usage: $0 [run|--build-only|--debug|--logs|--telemetry|--verify|--install]" >&2; exit 2 ;;
+  *) echo "usage: $0 [run|--build-only|--test|--debug|--logs|--telemetry|--verify|--install]" >&2; exit 2 ;;
 esac

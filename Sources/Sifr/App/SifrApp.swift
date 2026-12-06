@@ -44,7 +44,9 @@ struct SifrApp: App {
     @State private var store = LibraryStore()
 
     var body: some Scene {
-        WindowGroup("Sifr", id: "library") {
+        // A single-instance scene: WindowGroup opens another window for every
+        // incoming sifr:// link, share or service call.
+        Window("Sifr", id: "library") {
             ContentView(store: store)
                 .frame(minWidth: 980, minHeight: 650)
         }
