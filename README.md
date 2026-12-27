@@ -4,6 +4,8 @@
 
 Save articles for later, read them offline, and make the reading experience your own. Sifr combines a native sidebar library with natural English LTR and Arabic RTL reading, 35 themes, and your choice of any font family installed on your Mac.
 
+https://github.com/user-attachments/assets/196ef842-b90b-49bf-8483-b15c0508ea38
+
 The [Android app](android/README.md) brings the local library, reader, annotations, themes, font-file import, and Android sharing to phones. Its source, emulator tests, and APK build instructions are in [`android/`](android/).
 
 No Sifr account or subscription is required. Your library, progress, notes, and highlights stay on your Mac.
